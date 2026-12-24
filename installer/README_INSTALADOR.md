@@ -18,6 +18,13 @@ incluído), `temp_audio_chunks/`, `e2e_eval/`, `test/`, `models/voz_locutor/`
 e os `.m4b` exportados. Os pesos do XTTS-v2 também não vão no instalador:
 a app descarrega-os em **Definições > Motor TTS** quando faltarem.
 
+> **Num clone do repositório:** `sounds/` (~635 MB) e
+> `voices/banco_de_vozes/` são dados locais e não estão no Git (ver
+> `.gitignore`). Para construir o instalador, obtém-nos primeiro: os sons em
+> `README_SONS.md` (a app também descarrega os que faltam pelo Openverse) e o
+> banco de vozes em `README_VOZES_BANCO.md`. Sem `sounds/`, o
+> `build_installer.py` para com «pasta em falta no projeto: sounds».
+
 ## Utilização
 
 ```bash

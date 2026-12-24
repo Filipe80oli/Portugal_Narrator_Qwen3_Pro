@@ -47,13 +47,11 @@ sounds/
 models/
 
 # --- Backups/avaliação locais (pesados, não fazem parte da app) ---
-e2e_eval/main_backup/
-e2e_eval/restored/
-e2e_eval/*.tar
+# (e2e_eval/ e evaluation/ ficam excluídos na secção de comparações/avaliação)
 
 # --- Segredos / configuração local ---
-# config/user_settings.json NÃO está versionado (nasceu no working tree).
-# Se o quiseres guardar no Git, apaga a linha seguinte e `git add` o ficheiro.
+# config/user_settings.json contém chaves de API e preferências locais.
+# NUNCA versionar: fica sempre fora do Git.
 config/user_settings.json
 # Últimas pastas usadas nos diálogos (estado local de cada máquina).
 config/recent_dirs.json
@@ -80,6 +78,3 @@ desktop.ini
 
 # Ficheiro acidental de log do pip na raiz do projeto
 3.9.0
-
-# Caches dos ensaios e2e (regeneráveis; os relatórios e WAV de prova ficam)
-e2e_eval/*/cache/
