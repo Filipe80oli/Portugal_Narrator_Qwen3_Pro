@@ -52,31 +52,31 @@ class AudioQuality:
 
 def validate_audio(wav_path: str, text: str) -> AudioQuality:
     path = Path(wav_path)
-
+    
+    # 1. Verificação de ficheiro vazio ou demasiado pequeno
     if not path.exists() or path.stat().st_size < 1024:
         return AudioQuality(False, "ficheiro_vazio_ou_ausente")
-
+    
     try:
         audio, sr = sf.read(str(path), dtype='float32', always_2d=False)
     except Exception as e:
         return AudioQuality(False, f"erro_leitura:{e}")
-
+        
     if audio.ndim > 1:
         audio = audio.mean(axis=1)
-
+        
     n_samples = len(audio)
     duration  = n_samples / sr
-
-    # ── 1. Duração mínima ─────────────────────────────────────────────────────
-    n_chars = len(text.strip())
-    if n_chars <= 10:
-        min_floor = 0.15   # "Sim.", "Não.", "- Ok."
-    elif n_chars <= 30:
-        min_floor = 0.30   # "Está bem.", "Vem cá."
+    
+    # ── 1. Duração mínima (corrigida) ────────────────────────────────────────
+    # Piso adaptativo: textos muito curtos (ex: "Lívia...", "Eu sei") 
+    # podem ser gerados com menos de 1s. Exigimos pelo menos 0.5s.
+    raw_min = len(text) / TTS_CHARS_PER_SECOND * TTS_MIN_DURATION_RATIO
+    if len(text) < 30:
+        expected_min = max(0.3, raw_min)
     else:
-        min_floor = 0.50   # textos normais
-
-    expected_min = max(min_floor, n_chars / TTS_CHARS_PER_SECOND * TTS_MIN_DURATION_RATIO)
+        expected_min = max(1.0, raw_min)
+        
     if duration < expected_min:
         return AudioQuality(False, "duracao_insuficiente",
                             duration=duration, expected_min=expected_min)
@@ -138,8 +138,3 @@ def validate_audio(wav_path: str, text: str) -> AudioQuality:
 
     return AudioQuality(True, rms=rms, zcr=zcr, duration=duration,
                         silence_ratio=silence_ratio)
-
-
-def log_quality(q: AudioQuality, seg_index: int, log_fn) -> None:
-    icon = "✅" if q.ok else "⚠️"
-    log_fn(f"   {icon} QA[{seg_index}]: {q}")

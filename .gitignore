@@ -1,0 +1,85 @@
+# --- Python ---
+__pycache__/
+*.py[cod]
+*.pyo
+*.pyd
+*.egg-info/
+.venv/
+venv/
+env/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# --- Artefactos de execução (grandes / reconstruíveis) ---
+# Cache de áudio por segmento (4,7 GB no ambiente de desenvolvimento)
+temp_audio_chunks/
+# Referências de voz e âncoras persistentes (dados locais do utilizador)
+voices/
+# Análises geradas pela app (reconstruíveis; a UI pede para carregar)
+analyses/
+*.analysis.json
+*.analysis.json.bak
+*.json.tmp
+# Progresso da análise de sons (retoma após parar/crash)
+*.sounds.partial.json
+*.sounds.partial.json.tmp
+# Anotação de sons gerada pela app (resíduo na raiz, ex.: "Livro.cinema.json")
+*.cinema.json
+
+# Audiobooks finais e listas temporárias do ffmpeg
+*.m4b
+*.m4a
+concat_list*.txt
+
+# Áudio e binários pesados (nunca versionar; os sons ficam locais, ver README_SONS.md)
+sounds/
+*.wav
+*.mp3
+*.ogg
+*.flac
+*.exe
+*.gguf
+*.onnx
+*.safetensors
+
+# Pesos de modelos descarregados localmente (XTTS-v2 ~2 GB)
+models/
+
+# --- Backups/avaliação locais (pesados, não fazem parte da app) ---
+e2e_eval/main_backup/
+e2e_eval/restored/
+e2e_eval/*.tar
+
+# --- Segredos / configuração local ---
+# config/user_settings.json NÃO está versionado (nasceu no working tree).
+# Se o quiseres guardar no Git, apaga a linha seguinte e `git add` o ficheiro.
+config/user_settings.json
+# Últimas pastas usadas nos diálogos (estado local de cada máquina).
+config/recent_dirs.json
+# Backups locais de alterações (podem conter configurações/segredos).
+_backups/
+
+# Comparações, amostras e avaliação locais (dados/relatórios; não são a app)
+_comparacoes/
+_amostras_clonagem/
+e2e_eval/
+evaluation/
+
+# Build do instalador (reconstruível por installer/build_installer.py)
+installer/build/
+installer/dist/
+installer/*.log
+
+# --- Sistema / IDE ---
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
+*.log
+
+# Ficheiro acidental de log do pip na raiz do projeto
+3.9.0
+
+# Caches dos ensaios e2e (regeneráveis; os relatórios e WAV de prova ficam)
+e2e_eval/*/cache/

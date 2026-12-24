@@ -63,18 +63,6 @@ def release_model(model_attr: str, engine, log_fn=None) -> None:
     log(f"✅ '{model_attr}' libertado.")
 
 
-def vram_free_mb() -> int:
-    """Retorna VRAM livre em MB (0 se não houver GPU)."""
-    try:
-        import torch
-        if torch.cuda.is_available():
-            free, total = torch.cuda.mem_get_info()
-            return free // (1024 * 1024)
-    except Exception:
-        pass
-    return 0
-
-
 def log_vram(log_fn=None) -> None:
     try:
         import torch

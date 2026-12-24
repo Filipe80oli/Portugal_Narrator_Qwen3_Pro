@@ -1,20 +1,43 @@
+# ─── Portugal Narrator Qwen3 Pro — dependências ───────────────────────────────
+# Ambiente testado: Python 3.11, Windows 11, RTX 3090 24 GB, CUDA 12.1
+# (conda env "qwen3-tts"). Instalar com:
+#     pip install -r requirements.txt
+#
+# NOTA Torch/CUDA: para uma wheel CUDA específica, instalar primeiro o torch
+# do índice oficial (https://pytorch.org/get-started/locally/) e só depois
+# este ficheiro. `torch>=2.4` evita prender uma build CPU/GPU concreta.
+#
+# NOTA Rubber Band: `pyrubberband` é um wrapper Python; o binário
+# `rubberband` tem de estar no PATH para o pitch-shift de crianças.
+# Sem ele a app cai para ffmpeg (ver tts/engine.py).
+
 # --- Interface Gráfica (UI) ---
-customtkinter
-tkinterdnd2-universal  # Opcional, para suporte a drag-and-drop futuro
+PyQt6>=6.6              # GUI principal (main.py)
+customtkinter==5.2.2    # GUI Tk de reserva (main_tk.py)
 
 # --- Processamento de Documentos ---
-PyMuPDF                # Extração de texto de PDFs (importado como fitz)
-ebooklib               # Leitura de ficheiros EPUB
-beautifulsoup4         # Limpeza de tags HTML de EPUBs
+PyMuPDF==1.27.2.3       # extração de PDF (import pymupdf)
+EbookLib==0.20          # leitura de EPUB
+beautifulsoup4==4.15.0  # limpeza de HTML/EPUB
 
-# --- Comunicação e API ---
-requests               # Chamadas à API do Ollama
+# --- Comunicação HTTP ---
+requests==2.34.2        # Ollama (endpoints /api/generate, /api/tags, /api/ps)
+aiohttp==3.9.0          # warmup/estado assíncrono do Ollama
 
 # --- IA e Síntese de Voz (TTS) ---
-torch                  # Base para modelos transformer
-qwen-tts               # Biblioteca principal para Qwen3-TTS
-numpy                  # Manipulação de matrizes de áudio
-soundfile              # Gravação de ficheiros .wav
+qwen-tts==0.1.1
+torch>=2.4
+torchaudio>=2.4
+transformers==4.57.3
+accelerate==1.12.0
+numpy>=1.26,<3
+soundfile==0.14.0
+librosa==0.11.0         # trim de silêncio em _write_audio (estava em falta)
+pyrubberband==0.4.0
+scipy>=1.11
 
-# --- Utilidades ---
-pathlib                # Gestão de caminhos de ficheiros
+# --- Imagens (capa) ---
+pillow>=10.0
+
+# flash-attn é opcional (acelera o Qwen3-TTS; sem ele usa PyTorch manual):
+#   pip install flash-attn --no-build-isolation

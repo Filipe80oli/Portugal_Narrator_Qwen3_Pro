@@ -1,0 +1,389 @@
+# core/analysis_reviser.py
+import re
+import json
+import logging
+import requests
+from typing import Dict, List, Tuple, Set
+
+logger = logging.getLogger(__name__)
+
+
+def get_ollama_response(prompt: str, ollama_url: str, model_name: str, timeout: int = 60,
+                        num_ctx: int = 8192) -> str:
+    try:
+        resp = requests.post(
+            f"{ollama_url}/api/generate",
+            json={
+                "model": model_name,
+                "prompt": prompt,
+                "stream": False,
+                "think": False,
+                "keep_alive": -1,   # Bug 1: sem keep_alive o modelo descarregava entre revisões
+                "options": {"temperature": 0.0, "num_ctx": num_ctx, "num_predict": 50}
+            },
+            timeout=timeout
+        )
+        if resp.status_code == 200:
+            return resp.json().get("response", "").strip()
+        return ""
+    except Exception:
+        return ""
+
+
+def build_speaker_prompt(text: str, character_names: List[str]) -> str:
+    names_list = ", ".join(character_names)
+    if len(text) > 800:
+        text = text[:800] + "..."
+    prompt = f"""Dado o seguinte excerto de um livro, identifica qual personagem está a falar (discurso direto).
+A lista de personagens é: {names_list}.
+Se não houver um falante claro ou se for narração, responde apenas com a palavra "narrator".
+Excerto:
+---
+{text}
+---
+Responde apenas com o nome exato da personagem (como está na lista) ou "narrator"."""
+    return prompt
+
+
+def build_speaker_prompt_batch(items: List[Tuple[int, str]], character_names: List[str]) -> str:
+    """
+    Constrói um prompt em lote. Funciona tanto para livros clássicos 
+    (diálogos embutidos) como contemporâneos (diálogos limpos).
+    """
+    names_list = ", ".join(character_names)
+    excerpt_lines = []
+    
+    for local_idx, text in items:
+        # Aumentámos o limite para 800 chars para apanhar parágrafos clássicos inteiros
+        snippet = text if len(text) <= 800 else text[:800] + "..."
+        excerpt_lines.append(f'{local_idx}. "{snippet}"')
+        
+    excerpts_block = "\n".join(excerpt_lines)
+    
+    # PROMPT UNIVERSAL (Clássicos + Contemporâneos)
+    prompt = f"""Dado o seguinte livro, identifica qual personagem está a falar em CADA excerto numerado (discurso direto).
+A lista de personagens é: {names_list}.
+
+⚠️ REGRAS DE OURO (Aplicar a todos os excertos):
+1. NARRAÇÃO vs DIÁLOGO: Se o excerto for apenas narração, descrição de cenário, ou pensamento interno sem aspas/travessão, usa "narrator".
+2. DIÁLOGOS LIMPOS (Contemporâneos): Se o excerto for uma fala direta óbvia, identifica a personagem pelo contexto ou nomes próprios.
+3. DIÁLOGOS EMBUTIDOS (Clássicos): Se o diálogo estiver "escondido" no meio de um parágrafo do narrador (ex: "Ele olhou para o céu, 'que belo dia', pensou ele..."), analisa as pistas contextuais (verbos dicendi como "disse ele", "perguntou ela", "exclamou a diretora") para encontrar o falante correto.
+4. ASPAS FALSAS: Se as aspas envolverem apenas uma palavra para ironia ou conceito (ex: "Ele era um 'génio'"), considera como "narrator".
+5. Se não houver um falante claro e inequívoco, usa "narrator".
+
+EXCERTOS:
+{excerpts_block}
+
+Responde APENAS com JSON válido no formato:
+{{ "respostas": [{{ "id": <número>, "falante": "<nome_exato_ou_narrator>" }}, ...]}}
+Inclui uma entrada para CADA excerto numerado acima, na mesma ordem.
+"""
+    return prompt
+
+
+def get_ollama_response_batch(
+    prompt: str, ollama_url: str, model_name: str, n_items: int, timeout: int = 300,
+    num_ctx: int = 8192,
+) -> Dict[int, str]:
+    """
+    Envia o prompt em lote e devolve um dict {id_local: falante}.
+    Em caso de falha (timeout, JSON inválido), devolve dict vazio —
+    o chamador trata isso como "sem correções para este lote" em vez
+    de rebentar, preservando o comportamento anterior de fail-soft.
+    """
+    json_schema = {
+        "type": "object",
+        "properties": {"respostas": {"type": "array"}},
+        "required": ["respostas"]
+    }
+    try:
+        resp = requests.post(
+            f"{ollama_url}/api/generate",
+            json={
+                "model": model_name,
+                "prompt": prompt,
+                "format": json_schema,
+                "stream": False,
+                "think": False,
+                "keep_alive": -1,
+                "options": {
+                    "temperature": 0.0,
+                    "num_ctx": num_ctx,
+                    "num_predict": max(512, n_items * 40),
+                }
+            },
+            timeout=timeout
+        )
+        if resp.status_code != 200:
+            return {}
+        raw = resp.json().get("response", "").strip()
+        raw = raw.replace("```json", "").replace("```", "").strip()
+        data = json.loads(raw)
+        results = {}
+        for item in data.get("respostas", []):
+            if not isinstance(item, dict):
+                continue
+            try:
+                local_id = int(item.get("id"))
+            except (TypeError, ValueError):
+                continue
+            falante = str(item.get("falante", "")).strip()
+            if falante:
+                results[local_id] = falante
+        return results
+    except Exception as e:
+        logger.debug(f"Falha na revisão em lote: {e}")
+        return {}
+
+
+def _normalize_for_comparison(text: str) -> str:
+    """
+    Normaliza texto para comparação tolerante a diferenças tipográficas.
+
+    BUG CORRIGIDO: find_missing_text comparava o texto original do livro
+    (que normalmente usa aspas curvas “ ” ‘ ’) com o texto dos segmentos
+    devolvidos pelo Ollama (que frequentemente usa aspas retas " ' ou tem
+    espaçamento ligeiramente diferente à volta da pontuação). Isto fazia
+    com que diálogos genuinamente presentes nos segmentos fossem reportados
+    como "texto em falta" — falsos positivos. Esta normalização converte
+    aspas tipográficas para retas e colapsa espaços antes de comparar,
+    tal como já é feito em core.text_normalizer.normalize_text.
+    """
+    if not text:
+        return ""
+    # Remover aspas e travessões: a segmentação retira-os do texto das falas,
+    # por isso mantê-los aqui fazia parágrafos com diálogo parecerem "em
+    # falta" mesmo estando totalmente representados.
+    text = re.sub(r'["\'\u201c\u201d\u2018\u2019\u00ab\u00bb\u2014\u2013]', '', text)
+    text = " ".join(text.split())
+    return text
+
+
+def find_missing_text(
+    original_text: str,
+    segments: List[dict],
+    min_chars: int = 50,
+    log_fn=None
+) -> List[str]:
+    """
+    Compara o texto original com os segmentos da análise e identifica
+    blocos de texto que foram omitidos.
+
+    Bugs corrigidos:
+    - Bug 2+3: o bloco de contagem de frases estava DENTRO do loop `for seg_text`,
+      pelo que reiniciava matched_sentences a 0 para cada segmento e só comparava
+      as frases com o seg_text da iteração corrente — nunca com todos os segmentos.
+      Movido para FORA do loop seg_text, percorrendo segment_texts independentemente.
+    - Bug 4: o limiar de 60% dividia por len(sentences) que inclui frases curtas
+      ignoradas pelo `if len(sent) < 30`. Agora divide pelo número de frases longas.
+    - Bug 5: comparação não tolerava aspas curvas vs retas — ver _normalize_for_comparison.
+    """
+    if log_fn is None:
+        log_fn = logger.info
+
+    # 1. Construir conjunto normalizado de todos os textos dos segmentos
+    segment_texts: Set[str] = set()
+    ordered_texts = []
+    for seg in segments:
+        text = seg.get("text", "").strip()
+        if text:
+            normalized = _normalize_for_comparison(text)
+            segment_texts.add(normalized)
+            ordered_texts.append(normalized)
+
+    # Índice único para pesquisa de substrings em C. A versão anterior fazia
+    # um duplo loop Python parágrafos × segmentos (para um livro de 400k chars
+    # com ~5k parágrafos e ~10k segmentos = ~50 milhões de comparações de
+    # strings longas), bloqueando a UI durante minutos/horas. Procurar no
+    # texto concatenado é O(tamanho) por parágrafo e mantém o mesmo critério
+    # de cobertura (parágrafo contido nos segmentos). A ordem importa: um
+    # parágrafo dividido em vários segmentos tem de reconstruir-se na ordem
+    # original — usar um set (sem ordem) nunca o reconstruía.
+    joined_segments = " ".join(ordered_texts)
+
+    # 2. Dividir o texto original em parágrafos
+    paragraphs = [p.strip() for p in re.split(r'\n\s*\n', original_text) if p.strip()]
+
+    missing_blocks = []
+    for para in paragraphs:
+        if len(para) < min_chars:
+            continue
+
+        normalized_para = _normalize_for_comparison(para)
+        found = False
+
+        # Verificação exacta: parágrafo contido nos segmentos ou vice-versa
+        if normalized_para in segment_texts or normalized_para in joined_segments:
+            found = True
+
+        # Bug 2+3 fix: verificação por frases
+        if not found and len(para) > 500:
+            sentences = re.split(r'(?<=[.!?])\s+', para)
+            long_sentences = [s for s in sentences if len(s) >= 30]
+
+            if long_sentences:
+                matched = 0
+                for sent in long_sentences:
+                    normalized_sent = _normalize_for_comparison(sent)
+                    if (normalized_sent in segment_texts
+                            or normalized_sent in joined_segments):
+                        matched += 1
+
+                # Bug 4 fix: dividir por long_sentences, não por todas as sentences
+                if matched >= len(long_sentences) * 0.6:
+                    found = True
+
+        if not found:
+            preview = para[:200] + "..." if len(para) > 200 else para
+            missing_blocks.append(preview)
+
+    if missing_blocks:
+        log_fn(f"   ⚠️ Detetados {len(missing_blocks)} blocos de texto que podem estar em falta:")
+        for i, block in enumerate(missing_blocks[:5]):
+            log_fn(f"      [{i+1}] {block}")
+        if len(missing_blocks) > 5:
+            log_fn(f"      ... e mais {len(missing_blocks) - 5} blocos.")
+    else:
+        log_fn("   ✅ Todos os parágrafos principais estão representados nos segmentos.")
+
+    return missing_blocks
+
+
+def revise_analysis(
+    segments: List[dict],
+    characters: Dict[str, dict],
+    ollama_base_url: str,
+    model_name: str,
+    original_text: str = "",
+    max_segments: int = 200,
+    only_narrator: bool = False,
+    log_fn=None,
+    num_ctx: int = 8192,
+) -> Tuple[List[dict], Dict[int, str], List[str]]:
+    """
+    Revisa a atribuição de falas e verifica se há texto em falta.
+    Retorna: (segments, corrections, missing_blocks)
+
+    Bug 5 fix: trabalhar sobre uma cópia dos segmentos para não mutar a lista original.
+    """
+    if log_fn is None:
+        log_fn = logger.info
+
+    # Bug 5: copiar para não mutar a lista original passada pelo chamador
+    segments = [seg.copy() for seg in segments]
+
+    # ---- Parte 1: correção de falas ----------------------------------------
+    name_to_id: Dict[str, str] = {}
+    for cid, cdata in characters.items():
+        if not isinstance(cdata, dict):
+            continue
+        nome = cdata.get("name", "").strip()
+        if nome:
+            name_to_id[nome.lower()] = cid
+
+    dialogue_pattern = re.compile(r'["«»]|—')
+    candidates = []
+    for idx, seg in enumerate(segments):
+        text = str(seg.get("text") or "").strip()
+        if not text:
+            continue
+        if only_narrator:
+            # Correção assistida: só interessam falas que ficaram sem voz.
+            # O tipo já diz que é diálogo — depois do pós-processamento o
+            # texto chega sem as aspas/travessões originais, por isso não se
+            # pode exigir `dialogue_pattern` aqui. Tags e narração não entram,
+            # para o modelo não trocar um "disse ele" por um falante.
+            if str(seg.get("character_id") or "narrator") not in ("", "narrator"):
+                continue
+            if str(seg.get("type") or "").lower() not in ("", "dialogue"):
+                continue
+            candidates.append((idx, seg))
+            continue
+        if len(text) < 10:
+            continue
+        if dialogue_pattern.search(text):
+            candidates.append((idx, seg))
+
+    log_fn(f"🔍 A revisar atribuição de falas em {len(candidates)} segmentos com diálogo...")
+
+    if len(candidates) > max_segments:
+        # Amostragem uniforme em vez de "os primeiros 200": o limite existe
+        # para controlar o custo, mas cortar só o início do livro deixava os
+        # capítulos finais por rever (atribuições inconsistentes entre o
+        # princípio e o fim).
+        step = len(candidates) / max_segments
+        candidates = [candidates[int(i * step)] for i in range(max_segments)]
+        log_fn(f"   ℹ️ Revisão limitada a {max_segments} segmentos, "
+               f"distribuídos uniformemente pelo livro.")
+
+    corrections: Dict[int, str] = {}
+    ollama_url = ollama_base_url.rstrip("/")
+    names = [
+        cdata["name"]
+        for cdata in characters.values()
+        if isinstance(cdata, dict) and cdata.get("name")
+    ]
+
+    # ── REVISÃO EM LOTE ──────────────────────────────────────────────────
+    # Em vez de 1 pedido ao Ollama por segmento (N round-trips sequenciais,
+    # cada um com overhead fixo de processamento de prompt), agrupamos
+    # BATCH_SIZE segmentos por pedido. Para 19 segmentos isto passa de
+    # 19 pedidos para ~3, reduzindo o tempo total de vários minutos para
+    # dezenas de segundos.
+    BATCH_SIZE = 8
+    batches = [candidates[i:i + BATCH_SIZE] for i in range(0, len(candidates), BATCH_SIZE)]
+
+    for batch_num, batch in enumerate(batches):
+        items = [(local_i, seg.get("text", "")) for local_i, (idx, seg) in enumerate(batch)]
+        prompt = build_speaker_prompt_batch(items, names)
+        batch_results = get_ollama_response_batch(
+            prompt, ollama_url, model_name, n_items=len(batch), num_ctx=num_ctx
+        )
+
+        # Fallback: se o lote falhou (dict vazio) ou veio incompleto,
+        # processar individualmente apenas os que faltaram — preserva
+        # a robustez do comportamento anterior sem perder a vantagem de
+        # velocidade nos casos (normais) em que o lote funciona.
+        missing_local_ids = [i for i in range(len(batch)) if i not in batch_results]
+        for local_i in missing_local_ids:
+            idx, seg = batch[local_i]
+            text = seg.get("text", "")
+            prompt_single = build_speaker_prompt(text, names)
+            resposta = get_ollama_response(prompt_single, ollama_url, model_name, num_ctx=num_ctx)
+            if resposta:
+                batch_results[local_i] = resposta
+
+        for local_i, (idx, seg) in enumerate(batch):
+            resposta = batch_results.get(local_i)
+            if not resposta:
+                continue
+            current_id = seg.get("character_id", "narrator")
+            resposta_clean = resposta.strip().lower()
+            if resposta_clean in ("narrator", "narrador", "narradora"):
+                suggested_id = "narrator"
+            else:
+                suggested_id = name_to_id.get(resposta_clean)
+                if not suggested_id:
+                    for nome, cid in name_to_id.items():
+                        if resposta_clean in nome or nome in resposta_clean:
+                            suggested_id = cid
+                            break
+
+            if suggested_id and suggested_id != current_id:
+                log_fn(f"   ✏️ Segmento {idx}: '{current_id}' → '{suggested_id}' (modelo sugeriu '{resposta}')")
+                corrections[idx] = suggested_id
+
+        log_fn(f"   📦 Lote {batch_num + 1}/{len(batches)} processado ({len(batch)} segmentos).")
+
+    for idx, new_id in corrections.items():
+        segments[idx]["character_id"] = new_id
+
+    log_fn(f"✅ Revisão de falas: {len(corrections)} correção(ões) proposta(s).")
+
+    # ---- Parte 2: verificar texto em falta ---------------------------------
+    missing_blocks: List[str] = []
+    if original_text:
+        log_fn("📄 A verificar possíveis omissões de texto...")
+        missing_blocks = find_missing_text(original_text, segments, log_fn=log_fn)
+
+    return segments, corrections, missing_blocks

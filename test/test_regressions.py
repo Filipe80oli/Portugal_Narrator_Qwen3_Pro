@@ -1,0 +1,613 @@
+# test/test_regressions.py
+# ─── Testes de regressão das correções (sem GUI, sem Ollama) ─────────────────
+#
+# Correr com o ambiente da app (precisa de torch/soundfile/pymupdf):
+#     D:\Users\filip\miniconda3\envs\qwen3-tts\python.exe -m unittest discover -s test -p "test_*.py" -v
+#
+# Não requer GPU: nenhum modelo é carregado.
+
+import json
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+from unittest import mock
+
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(PROJECT_ROOT))
+
+from config import settings  # noqa: E402
+from core import analysis_cache  # noqa: E402
+from core.analysis_reviser import find_missing_text  # noqa: E402
+from core.extractor import extract_text  # noqa: E402
+from core.ollama_analyzer import sanitize_segments, split_into_blocks  # noqa: E402
+from core.text_normalizer import normalize_text  # noqa: E402
+from tts.engine import TTSEngine  # noqa: E402
+from tts.exporter import safe_filename  # noqa: E402
+
+
+class TestPaths(unittest.TestCase):
+    def test_dirs_are_absolute_and_inside_project(self):
+        for directory in (settings.ANALYSIS_DIR, settings.TEMP_DIR,
+                          settings.SOUNDS_DIR, settings.OUTPUT_DIR):
+            self.assertTrue(directory.is_absolute(), directory)
+            self.assertTrue(directory == PROJECT_ROOT or PROJECT_ROOT in directory.parents,
+                            f"{directory} fora do projeto")
+
+
+class TestBookHash(unittest.TestCase):
+    def test_hash_covers_middle_of_book(self):
+        """O hash antigo só olhava para o início/fim: dois livros com o mesmo
+        arranque e o mesmo fim colidiam."""
+        prefix = "A" * 60000
+        suffix = "Z" * 10000
+        a = prefix + "meio do livro A" + suffix
+        b = prefix + "meio do livro B" + suffix
+        self.assertNotEqual(analysis_cache.compute_book_hash(a),
+                            analysis_cache.compute_book_hash(b))
+
+
+class TestAnalysisCacheWrites(unittest.TestCase):
+    def test_atomic_save_creates_backup(self):
+        original_dir = analysis_cache.ANALYSIS_DIR
+        with tempfile.TemporaryDirectory() as tmp:
+            analysis_cache.ANALYSIS_DIR = Path(tmp)
+            try:
+                book = Path(tmp) / "livro.txt"
+                book.write_text("texto", encoding="utf-8")
+                first = analysis_cache.save_analysis(
+                    str(book), "texto", {"narrator": {"name": "N"}}, [], "m1")
+                self.assertIsNotNone(first)
+                second = analysis_cache.save_analysis(
+                    str(book), "texto", {"narrator": {"name": "N2"}}, [], "m2")
+                self.assertIsNotNone(second)
+                self.assertTrue(Path(second).with_suffix(".json.bak").exists())
+                data = json.loads(Path(second).read_text(encoding="utf-8"))
+                self.assertEqual(data["characters"]["narrator"]["name"], "N2")
+            finally:
+                analysis_cache.ANALYSIS_DIR = original_dir
+
+
+class TestAudioCache(unittest.TestCase):
+    def _engine(self, tmp):
+        return TTSEngine(Path(tmp), log_fn=lambda _msg: None)
+
+    def test_cache_invalidated_by_text_and_voice(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            engine = self._engine(tmp)
+            engine.set_book_namespace("bookA")
+            wav = engine.segment_cache_path(0)
+            wav.write_bytes(b"RIFF" + b"\x00" * 4096)
+            engine._write_cache_meta(wav, "texto original", "voz A")
+
+            self.assertTrue(engine.is_segment_cached(0, "texto original", "voz A"))
+            self.assertFalse(engine.is_segment_cached(0, "texto mudou", "voz A"))
+            self.assertFalse(engine.is_segment_cached(0, "texto original", "voz B"))
+
+    def test_cache_is_isolated_per_book(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            engine = self._engine(tmp)
+            engine.set_book_namespace("bookA")
+            wav = engine.segment_cache_path(0)
+            wav.write_bytes(b"RIFF" + b"\x00" * 4096)
+            engine._write_cache_meta(wav, "texto", "voz")
+            self.assertTrue(engine.is_segment_cached(0, "texto", "voz"))
+
+            engine.set_book_namespace("bookB")
+            self.assertNotEqual(engine.segment_cache_path(0), wav)
+            self.assertFalse(engine.is_segment_cached(0, "texto", "voz"))
+
+    def test_anchor_changes_with_description(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            engine = self._engine(tmp)
+            engine.set_book_namespace("bookA")
+            a = engine._anchor_path("maria", "voz feminina suave")
+            b = engine._anchor_path("maria", "voz feminina idosa")
+            self.assertNotEqual(a, b)
+
+    def test_pace_changes_duration(self):
+        try:
+            import soundfile as sf
+            import numpy as np
+            import shutil
+            if not shutil.which("ffmpeg"):
+                self.skipTest("ffmpeg ausente")
+        except ImportError:
+            self.skipTest("soundfile/numpy ausentes")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            engine = self._engine(tmp)
+            wav = Path(tmp) / "tone.wav"
+            sr = 24000
+            t = np.linspace(0, 2.0, sr * 2, endpoint=False)
+            sf.write(str(wav), 0.2 * np.sin(2 * np.pi * 220 * t), sr)
+            self.assertTrue(engine._apply_pace(str(wav), 2.0))
+            audio, _ = sf.read(str(wav))
+            self.assertAlmostEqual(len(audio) / sr, 1.0, delta=0.15)
+
+    def test_pitch_shift_keeps_duration_and_rate(self):
+        try:
+            import soundfile as sf
+            import numpy as np
+        except ImportError:
+            self.skipTest("soundfile/numpy ausentes")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            engine = self._engine(tmp)
+            src = Path(tmp) / "src.wav"
+            out = Path(tmp) / "out.wav"
+            sr = 24000
+            t = np.linspace(0, 1.0, sr, endpoint=False)
+            sf.write(str(src), 0.2 * np.sin(2 * np.pi * 220 * t), sr)
+
+            self.assertTrue(engine._pitch_shift(str(src), str(out), 5))
+            info = sf.info(str(out))
+            self.assertEqual(info.samplerate, sr)
+            self.assertAlmostEqual(info.duration, 1.0, delta=0.15)
+
+
+class _MotorParagem:
+    """Motor falso mínimo: grava WAV + .meta.json e pára a pedido."""
+
+    engine_id = "fake"
+    cache_tag = "fake"
+    supports_voice_design = False
+    accepts_legacy_cache = False
+
+    def __init__(self, cache: Path):
+        self.cache = cache
+        self.gerados = []
+        self.host = None
+
+    @staticmethod
+    def needs_base(characters):
+        return False
+
+    @staticmethod
+    def needs_voicedesign(characters):
+        return False
+
+    def release_base(self):
+        return None
+
+    def release_voicedesign(self):
+        return None
+
+    def set_book_namespace(self, namespace, sample_texts=None):
+        return self.cache
+
+    def segment_cache_path(self, index):
+        return self.cache / f"seg_{index:05d}.wav"
+
+    def is_segment_cached(self, index, text="", voice_key=""):
+        wav = self.segment_cache_path(index)
+        return wav.is_file() and wav.with_suffix(".meta.json").is_file()
+
+    def count_cached_segments(self, segments, voice_key_fn=None):
+        return 0
+
+    def save_segment_metadata(self, *args, **kwargs):
+        return None
+
+    def clone_with_emotion(self, text, ref_audio, emotion, pace, out_path,
+                           ref_text="", voice_description="", **kwargs):
+        import numpy as np
+        import soundfile as sf
+
+        sr = 24000
+        t = np.arange(sr // 2) / sr
+        sf.write(out_path, 0.2 * np.sin(2 * np.pi * 180.0 * t), sr)
+        Path(out_path).with_suffix(".meta.json").write_text(
+            json.dumps({"fingerprint": "teste"}), encoding="utf-8"
+        )
+        self.gerados.append(str(out_path))
+        if self.host is not None and len(self.gerados) == 1:
+            # O utilizador carrega em Parar durante o 1.º segmento.
+            self.host._stop_event.set()
+        return True
+
+
+class TestPararGeracao(unittest.TestCase):
+    """Parar a geração não pode exportar M4B parcial nem limpar a cache."""
+
+    def _prepare(self, tmp, segments):
+        import threading
+
+        from ui import app as appmod
+
+        root = Path(tmp)
+        cache = root / "cache"
+        cache.mkdir()
+        motor = _MotorParagem(cache)
+        host = appmod.AudiobookController.__new__(appmod.AudiobookController)
+        host.segments = segments
+        host.characters = {"narrator": {"name": "Narrador",
+                                        "description": "Voz de teste"}}
+        host.sound_events = []
+        host.user_settings = {"tts_loudness_enabled": False}
+        host._production_mode = "narrator"
+        host._gen_speed = 1.0
+        host.temp_dir = root
+        host.tts = motor
+        motor.host = host
+        host.model_name = "modelo"
+        host.ollama_base_url = "http://localhost:11434"
+        host._stop_event = threading.Event()
+        host._gen_sound_events = None
+        host._gen_title = "Teste"
+        host._gen_author = "Autor"
+        host._book_namespace = lambda: "teste"
+        host._pause_audio = lambda _seg: None
+        host.log = lambda *_a, **_k: None
+        host.set_progress = lambda *_a, **_k: None
+        host.captured = []
+
+        async def fake_finish(*args, **kwargs):
+            host.captured.append((args, kwargs))
+
+        host._concatenate_and_finish = fake_finish
+        return host, motor
+
+    def _run(self, host):
+        import asyncio
+
+        from ui import app as appmod
+
+        with mock.patch("tts.vram_manager.unload_ollama"), \
+                mock.patch("tts.vram_manager.log_vram"):
+            asyncio.run(appmod.AudiobookController._generate_audiobook(host))
+
+    @staticmethod
+    def _segments(n=3):
+        return [{"text": f"Fala {k}.", "character_id": "narrator",
+                 "emotion": "neutral"} for k in range(n)]
+
+    def test_paragem_no_ciclo_nao_chama_montagem_final(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            host, motor = self._prepare(tmp, self._segments())
+            self._run(host)
+            # Só o segmento em curso foi gerado e ficou em cache válida.
+            self.assertEqual(len(motor.gerados), 1)
+            self.assertTrue(motor.is_segment_cached(0))
+            self.assertTrue(
+                motor.segment_cache_path(0).with_suffix(".meta.json").is_file()
+            )
+            self.assertFalse(motor.segment_cache_path(1).is_file())
+            self.assertFalse(motor.segment_cache_path(2).is_file())
+            # Sem montagem final: nada de M4B parcial nem limpeza do cache.
+            self.assertEqual(host.captured, [])
+
+    def test_paragem_com_tudo_em_cache_nao_exporta(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            host, motor = self._prepare(tmp, self._segments(2))
+            for k in range(2):
+                wav = motor.segment_cache_path(k)
+                wav.write_bytes(b"RIFF" + b"\0" * 2048)
+                wav.with_suffix(".meta.json").write_text(
+                    json.dumps({"fingerprint": "teste"}), encoding="utf-8"
+                )
+            host._stop_event.set()
+            self._run(host)
+            self.assertEqual(host.captured, [])
+            self.assertTrue(motor.segment_cache_path(0).is_file())
+            self.assertTrue(motor.segment_cache_path(1).is_file())
+
+
+class TestPdfExtraction(unittest.TestCase):
+    def test_extract_pdf_paragraphs(self):
+        try:
+            import pymupdf
+        except ImportError:
+            self.skipTest("PyMuPDF ausente")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            pdf_path = Path(tmp) / "exemplo.pdf"
+            doc = pymupdf.open()
+            page = doc.new_page()
+            page.insert_textbox(
+                pymupdf.Rect(50, 50, 550, 300),
+                "Primeiro paragrafo do livro.\n\nSegundo paragrafo do livro.",
+                fontsize=12,
+            )
+            doc.save(str(pdf_path))
+            doc.close()
+
+            text = extract_text(str(pdf_path))
+            self.assertIn("Primeiro paragrafo", text)
+            self.assertIn("Segundo paragrafo", text)
+
+
+class TestMissingTextPerformance(unittest.TestCase):
+    def test_detects_missing_and_is_fast(self):
+        paragraphs = [f"Paragrafo numero {i} " + ("palavra " * 20) + "."
+                      for i in range(2000)]
+        omitted = paragraphs[1234]
+        original = "\n\n".join(paragraphs)
+        segments = [{"text": p} for i, p in enumerate(paragraphs) if i != 1234]
+
+        start = time.perf_counter()
+        missing = find_missing_text(original, segments, log_fn=lambda _m: None)
+        elapsed = time.perf_counter() - start
+
+        self.assertEqual(len(missing), 1)
+        self.assertIn("1234", missing[0])
+        self.assertLess(elapsed, 3.0, f"find_missing_text demorou {elapsed:.1f}s")
+
+
+class TestTextPipeline(unittest.TestCase):
+    def test_dialogue_dash_survives_normalization(self):
+        text = normalize_text("— Olá — disse ele.")
+        self.assertIn("—", text)
+
+    def test_decimals_and_thousands_are_not_broken(self):
+        text = normalize_text("Em 1890 custava 1.000 euros e 3,14 litros.")
+        self.assertIn("1.000", text)
+        self.assertIn("3,14", text)
+
+    def test_long_dialogue_paragraph_is_split(self):
+        paragraph = "— " + ("palavra " * 3000) + "fim."
+        blocks = split_into_blocks(paragraph, max_chars=2000)
+        self.assertGreater(len(blocks), 1)
+        self.assertTrue(all(len(b) <= 2000 for b in blocks), [len(b) for b in blocks])
+        joined = " ".join(blocks)
+        self.assertEqual(joined.count("palavra"), paragraph.count("palavra"))
+
+    def test_chapter_break_survives_sanitize(self):
+        segments = sanitize_segments([
+            {"text": "", "is_chapter_break": True, "pause_ms": 3000},
+            {"text": "Uma frase normal.", "character_id": "narrator"},
+        ])
+        self.assertEqual(len(segments), 2)
+        self.assertTrue(segments[0].get("is_chapter_break"))
+        self.assertEqual(segments[0]["pause_ms"], 3000)
+
+
+class TestVoiceKey(unittest.TestCase):
+    def test_key_stable_before_and_after_anchor(self):
+        """A chave não pode mudar quando ensure_anchor() preenche ref_audio
+        com uma âncora gerada; senão todo o cache era regenerado a cada run."""
+        try:
+            from ui.app import AudiobookApp
+        except Exception as e:  # ambiente sem Tk/customtkinter
+            self.skipTest(f"UI indisponível: {e}")
+
+        app = AudiobookApp.__new__(AudiobookApp)
+        app._production_mode = "novela"
+        app._gen_speed = 1.0
+        app.characters = {"maria": {"description": "voz suave", "ref_audio": None}}
+        seg = {"character_id": "maria", "text": "x"}
+
+        before = app._segment_voice_key(seg)
+        app.characters["maria"]["ref_audio"] = "C:/tmp/anchor_maria_abcd1234.wav"
+        after = app._segment_voice_key(seg)
+        self.assertEqual(before, after)
+
+        app.characters["maria"]["ref_audio"] = "C:/tmp/ref_maria_24k.wav"
+        self.assertNotEqual(before, app._segment_voice_key(seg))
+
+
+class TestCinemaMixer(unittest.TestCase):
+    def test_music_ducks_under_narration(self):
+        try:
+            import soundfile as sf
+            import numpy as np
+            import shutil
+            from unittest import mock
+            if not shutil.which("ffmpeg") or not shutil.which("ffprobe"):
+                self.skipTest("ffmpeg/ffprobe ausente")
+        except ImportError:
+            self.skipTest("soundfile/numpy ausentes")
+
+        import cinema.mixer as mixer
+
+        sr = 24000
+        t = np.arange(sr * 2) / sr
+        # A voz só existe no primeiro segundo; o segundo fica em silêncio.
+        voice = 0.3 * np.sin(2 * np.pi * 300 * t)
+        voice[sr:] = 0.0
+        music = 0.2 * np.sin(2 * np.pi * 440 * t)
+
+        def music_amplitude(audio: np.ndarray, start: float, end: float) -> float:
+            segment = audio[int(start * sr):int(end * sr)]
+            if not len(segment):
+                return 0.0
+            spectrum = (np.abs(np.fft.rfft(segment * np.hanning(len(segment))))
+                        / len(segment))
+            frequencies = np.fft.rfftfreq(len(segment), 1 / sr)
+            return float(spectrum[np.argmin(np.abs(frequencies - 440))])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            voice_path = tmp / "voice.wav"
+            music_path = tmp / "music.wav"
+            sf.write(str(voice_path), voice, sr)
+            sf.write(str(music_path), music, sr)
+
+            class FakeDB:
+                def find(self, _key):
+                    return music_path
+
+            with mock.patch.object(mixer, "get_db", lambda: FakeDB()):
+                out = mixer.apply_cinema_mix(
+                    str(voice_path),
+                    {"sounds": [], "music": {
+                        "music": "dramatic", "music_volume": 0,
+                        "music_duration": 2.0,
+                    }},
+                    tmp, 0, lambda _m: None,
+                )
+
+            audio, out_sr = sf.read(out, always_2d=True)
+            audio = audio.mean(axis=1)
+            self.assertGreater(len(audio) / out_sr, 1.95)
+            during = music_amplitude(audio, 0.3, 0.9)
+            after = music_amplitude(audio, 1.5, 1.9)
+            self.assertGreater(after, 0.0)
+            self.assertLess(during, after * 0.5)
+
+    def test_sfx_after_extends_output(self):
+        try:
+            import soundfile as sf
+            import numpy as np
+            import shutil
+            if not shutil.which("ffmpeg"):
+                self.skipTest("ffmpeg ausente")
+        except ImportError:
+            self.skipTest("soundfile/numpy ausentes")
+
+        from cinema.mixer import mix_segment_with_sfx
+
+        with tempfile.TemporaryDirectory() as tmp:
+            voice = Path(tmp) / "voice.wav"
+            sr = 24000
+            sf.write(str(voice), np.zeros(sr, dtype=np.float32), sr)  # 1s
+            out = mix_segment_with_sfx(
+                str(voice),
+                [{"sound": "rain", "duration": 1.0, "volume": -6,
+                  "position": "after"}],
+                Path(tmp), 0, lambda _m: None,
+            )
+            self.assertNotEqual(out, str(voice))
+            self.assertTrue(Path(out).exists())
+            audio, _ = sf.read(out)
+            self.assertGreater(len(audio) / sr, 1.2)
+
+
+class TestMissingTextFalsePositives(unittest.TestCase):
+    def test_dialogue_split_across_segments_is_not_missing(self):
+        paragraph = 'Ele disse: "Vou ja." E saiu.'
+        segments = [
+            {"text": "Ele disse:"},
+            {"text": "Vou ja."},
+            {"text": "E saiu."},
+        ]
+        missing = find_missing_text(paragraph, segments,
+                                    min_chars=5, log_fn=lambda _m: None)
+        self.assertEqual(missing, [])
+
+
+class TestExporter(unittest.TestCase):
+    def test_safe_filename(self):
+        self.assertEqual(safe_filename('A: B? "C"'), "A_ B_ _C_")
+        self.assertEqual(safe_filename("   "), "Audiobook")
+        self.assertNotIn("/", safe_filename("a/b"))
+
+
+class TestRevisaoExterna(unittest.TestCase):
+    """Correções do relatório externo de 23/12/2026."""
+
+    def test_txt_cp1252_preserves_ellipsis_and_dash(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "livro.txt"
+            path.write_bytes("Olá… — fim.\n\nSegundo parágrafo.".encode("cp1252"))
+            text = extract_text(str(path))
+        self.assertIn("…", text)
+        self.assertIn("—", text)
+        self.assertNotIn("\x85", text)
+
+    def test_txt_utf8_bom_is_stripped(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "livro.txt"
+            path.write_bytes("Olá mundo.\n\nAdeus.".encode("utf-8-sig"))
+            text = extract_text(str(path))
+        self.assertTrue(text.startswith("Olá"))
+        self.assertNotIn("\ufeff", text)
+
+    def test_source_coverage_detects_lost_text(self):
+        from core.ollama_analyzer import _source_coverage
+        full = ("Maria abriu a janela devagar e olhou para a rua deserta. "
+                "O vento frio entrava pela sala vazia enquanto pensava no "
+                "que tinha acontecido naquela tarde.")
+        self.assertEqual(_source_coverage([{"text": full}], full), 1.0)
+        partial = [{"text": "Maria abriu a janela devagar."}]
+        self.assertLess(_source_coverage(partial, full), 0.75)
+
+    def test_narrator_long_paragraph_is_split_by_sentences(self):
+        from ui.app import AudiobookController
+        long_para = " ".join(
+            f"Esta é a frase número {i} de um capítulo muito comprido."
+            for i in range(1, 41))
+        parts = AudiobookController._split_narrator_paragraphs(
+            "Parágrafo curto.\n\n" + long_para)
+        self.assertEqual(parts[0], "Parágrafo curto.")
+        self.assertGreater(len(parts), 2)
+        self.assertTrue(all(len(p) <= 600 for p in parts[1:]))
+        joined = " ".join(parts[1:])
+        self.assertIn("frase número 1 ", joined)
+        self.assertIn("frase número 40 ", joined)
+
+    _BLOCK = ("Maria abriu a janela devagar e olhou para a rua deserta. "
+              "O vento frio entrava pela sala vazia enquanto pensava no "
+              "que tinha acontecido naquela tarde.\n\n"
+              "João fechou o livro e levantou-se da cadeira sem dizer nada. "
+              "Depois saiu para o corredor e fechou a porta atrás de si.")
+    _INCOMPLETE = {"segments": [
+        {"text": "Maria abriu a janela devagar.", "speaker": "narrator",
+         "emotion": "neutral", "type": "narration"},
+    ]}
+    _COMPLETE = {"segments": [
+        {"text": "Maria abriu a janela devagar e olhou para a rua deserta.",
+         "speaker": "narrator", "emotion": "neutral",
+         "type": "narration"},
+        {"text": "O vento frio entrava pela sala vazia enquanto pensava no "
+                 "que tinha acontecido naquela tarde.",
+         "speaker": "narrator", "emotion": "neutral",
+         "type": "narration"},
+        {"text": "João fechou o livro e levantou-se da cadeira sem dizer nada.",
+         "speaker": "narrator", "emotion": "neutral",
+         "type": "narration"},
+        {"text": "Depois saiu para o corredor e fechou a porta atrás de si.",
+         "speaker": "narrator", "emotion": "neutral",
+         "type": "narration"},
+    ]}
+
+    @staticmethod
+    def _fake_post(responses, checks=None):
+        def fake_post(*args, **kwargs):
+            if checks is not None:
+                checks.append(kwargs.get("json") or {})
+            resp = mock.Mock()
+            resp.raise_for_status.return_value = None
+            item = responses.pop(0)
+            resp.json.return_value = {
+                "response": item if isinstance(item, str) else json.dumps(item)}
+            return resp
+        return fake_post
+
+    def _run_analyze(self, responses, max_retries=1):
+        import asyncio
+        from core import ollama_analyzer as oa
+        payloads = []
+        with mock.patch.object(oa.requests, "post",
+                               side_effect=self._fake_post(responses, payloads)) as post:
+            result = asyncio.run(oa.analyze_block(
+                "http://localhost:11434/api/generate", "qwen3",
+                self._BLOCK, "", {}, None, max_retries=max_retries,
+                user_settings={}))
+        return result, post.call_count, payloads
+
+    def test_analyze_block_retries_when_text_is_lost(self):
+        result, calls, payloads = self._run_analyze([self._INCOMPLETE, self._COMPLETE])
+        self.assertEqual(calls, 2)
+        self.assertTrue(result.get("_had_retry"))
+        self.assertEqual(len(result["segments"]), 4)
+        # O modelo tem de copiar o texto; repeat_penalty > 1 abreviava.
+        self.assertTrue(all(
+            p["options"]["repeat_penalty"] == 1.0 for p in payloads))
+
+    def test_analyze_block_invalid_segments_is_retried(self):
+        result, calls, _ = self._run_analyze([{"foo": 1}, self._COMPLETE])
+        self.assertEqual(calls, 2)
+        self.assertTrue(result.get("_had_retry"))
+        self.assertEqual(len(result["segments"]), 4)
+
+    def test_analyze_block_keeps_partial_on_final_error(self):
+        result, calls, _ = self._run_analyze([self._INCOMPLETE, "não é json"])
+        self.assertEqual(calls, 2)
+        self.assertTrue(result.get("_had_retry"))
+        self.assertEqual(len(result["segments"]), 1)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)
