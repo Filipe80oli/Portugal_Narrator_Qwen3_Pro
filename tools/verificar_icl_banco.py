@@ -60,6 +60,7 @@
 #   python tools/verificar_icl_banco.py --voz-id pt_pt_mulheres_adultas_05_cristina_lemos
 #   python tools/verificar_icl_banco.py --lote 4 --sem-xvector
 #   python tools/verificar_icl_banco.py --asr-modelo small   # ou --sem-asr
+#   python tools/verificar_icl_banco.py --so-referencia  # só ASR ref, CPU, sem geração
 #   python tools/verificar_icl_banco.py --sem-falante
 #   python tools/verificar_icl_banco.py --varias-vozes todas \
 #       --varias-categorias adulto_m,crianca_f,crianca_m --varias-por-categoria 2
@@ -80,12 +81,15 @@
 #
 # Escreve:
 #   tools/icl_banco_resultado.json   (último resultado + histórico; fica no git)
+#   O modo --so-referencia não escreve ficheiros nem altera o banco.
 #
 # Código de saída: 0 se o modo ICL (individual e lote) passou em todos os
 # segmentos (voz, validação, transcrição e semelhança do falante); 1 se algum
 # segmento falhou ou a
 # preparação falhou; 2 em erro inesperado. A comparação x-vector não conta para
-# o código de saída, salvo com --exigir-xvector.
+# o código de saída, salvo com --exigir-xvector. Com --so-referencia (só ASR
+# da referência, CPU, sem geração): 0 se todas passarem, 1 se alguma falhar,
+# 2 se a ASR não carregar.
 
 from __future__ import annotations
 
@@ -384,6 +388,11 @@ def _parse_args(argv=None):
                         "automática (omissão: small).")
     p.add_argument("--sem-asr", action="store_true",
                    help="Não correr a transcrição automática (mais rápido).")
+    p.add_argument("--so-referencia", action="store_true",
+                   help="Só ASR da referência (CPU, sem geração): transcreve "
+                        "o WAV de cada voz ativa do banco, aplica a regra da "
+                        "referência e lista as que falham (código 1). Não "
+                        "escreve o JSON do teste nem altera o banco.")
     p.add_argument("--sem-falante", action="store_true",
                    help="Não correr a semelhança do falante (vetor do "
                         "próprio Qwen).")
@@ -406,7 +415,8 @@ def _parse_args(argv=None):
                         "banco (o banco não muda).")
     p.add_argument("--saida", default=str(SAIDA_PADRAO),
                    help="Ficheiro JSON dos resultados (omissão: "
-                        "tools/icl_banco_resultado.json).")
+                        "tools/icl_banco_resultado.json; não usado com "
+                        "--so-referencia).")
     return p.parse_args(argv)
 
 
@@ -842,6 +852,71 @@ def _asr_referencia(asr, caminho: str, ref_text: str):
         return {"erro": _erro_asr(exc), "ok": False}
 
 
+def _verificar_referencias(asr, vozes) -> tuple[list[dict], list[str]]:
+    """Transcreve o WAV de cada voz e aplica a regra da ASR da referência.
+
+    Usa o `caminho` que `voice_bank.vozes()` dá a cada entrada (já com a
+    pasta do banco). Devolve (resultados, ignoradas): uma entrada por voz
+    com `texto` e a lista de IDs das vozes sem `texto`.
+    """
+    resultados: list[dict] = []
+    ignoradas: list[str] = []
+    for v in vozes:
+        vid = str(v.get("id") or "?")
+        texto = str(v.get("texto") or "").strip()
+        if not texto:
+            ignoradas.append(vid)
+            continue
+        res = _asr_referencia(asr, str(v.get("caminho") or ""), texto)
+        resultados.append({
+            "id": vid,
+            "categoria": v.get("categoria"),
+            "wav": str(v.get("wav") or ""),
+            **res,
+            "ok": bool(res.get("ok")),
+        })
+    return resultados, ignoradas
+
+
+def _correr_so_referencia(args) -> int:
+    """Modo --so-referencia: só ASR da referência, em CPU e sem geração."""
+    from tts import voice_bank
+
+    if not voice_bank.disponivel():
+        raise SystemExit(
+            "Banco de vozes indisponível (índice em falta ou ilegível)."
+        )
+    vozes = voice_bank.vozes()
+    asr, erro = _carregar_asr(args.asr_modelo)
+    if asr is None:
+        print("ASR indisponível:", erro, flush=True)
+        return 2
+    t0 = time.monotonic()
+    print("Vozes ativas no banco:", len(vozes), "| ASR:", args.asr_modelo,
+          flush=True)
+    resultados, ignoradas = _verificar_referencias(asr, vozes)
+    falham = [r for r in resultados if not r["ok"]]
+    print("Referências com texto: %d | passam: %d | falham: %d | sem texto "
+          "(ignoradas): %d | %.1fs" % (
+              len(resultados), len(resultados) - len(falham), len(falham),
+              len(ignoradas), time.monotonic() - t0), flush=True)
+    print("Regra: WER <= %.2f; com menos de %d palavras também CER <= %.2f"
+          % (ASR_WER_MAX, ASR_REF_CURTA_PALAVRAS, ASR_REF_CER_MAX), flush=True)
+    for r in falham:
+        if r.get("erro"):
+            print("  FALHA %s | erro: %s" % (r["id"], r["erro"]), flush=True)
+        else:
+            print("  FALHA %s | pal=%s wer=%s cer=%s regra=%s | ASR: %r" % (
+                r["id"], r["palavras_ref"], r["wer"], r["cer"],
+                r["regra"], r["transcricao"]), flush=True)
+    for vid in ignoradas:
+        print("  sem texto (ignorada):", vid, flush=True)
+    if not falham:
+        print("Nenhuma falha na ASR da referência.", flush=True)
+    print("Resultado:", "FALHOU" if falham else "OK", flush=True)
+    return 1 if falham else 0
+
+
 def _embedding_falante(prompt_fn, caminho: str):
     """Vetor do falante (ref_spk_embedding) do WAV, pelo próprio Qwen."""
     if prompt_fn is None:
@@ -1132,6 +1207,19 @@ def main(argv=None) -> int:
                                   or args.varias_por_categoria):
         raise SystemExit("--varias-categorias/--varias-por-categoria só com "
                          "--varias-vozes.")
+    if args.so_referencia:
+        if args.sem_asr:
+            raise SystemExit(
+                "--so-referencia precisa da ASR: não use --sem-asr."
+            )
+        if (args.varias_vozes or args.voz_id
+                or str(args.ref_text or "").strip()
+                or str(args.ref_audio or "").strip()):
+            raise SystemExit(
+                "--so-referencia não pode ser usado com --varias-vozes, "
+                "--voz-id, --ref-text nem --ref-audio."
+            )
+        return _correr_so_referencia(args)
 
     from tts.engine import TTSEngine
     from tts import voice_guard

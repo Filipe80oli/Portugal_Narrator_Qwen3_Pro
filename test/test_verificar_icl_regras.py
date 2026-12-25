@@ -11,7 +11,9 @@
 #     `_gravar_varias` só acrescenta o resumo a um ficheiro que já exista.
 
 import argparse
+import contextlib
 import importlib.util
+import io
 import json
 import sys
 import tempfile
@@ -240,6 +242,128 @@ class TestGravacao(unittest.TestCase):
             estragado.write_text("{", encoding="utf-8")
             mod._gravar_varias(estragado, {"total": 1})
             self.assertEqual(estragado.read_text(encoding="utf-8"), "{")
+
+
+class TestSoReferencia(unittest.TestCase):
+    TEXTO_OK = ("Avó, ontem comi as almôndegas Green Cuisine, sem carne. "
+                "São deliciosas e têm proteína de ervilha.")
+    TEXTO_MAU = "Olha, mãe, viste aquele esquilo no pinheiro? Acho que ele guardou uma noz mágica na toca."
+    VOZES = [
+        {"id": "ok1", "categoria": "adulto_f", "wav": "ok1.wav",
+         "caminho": "/banco/ok1.wav", "texto": TEXTO_OK},
+        {"id": "ma1", "categoria": "crianca_f", "wav": "ma1.wav",
+         "caminho": "/banco/ma1.wav", "texto": TEXTO_MAU},
+        {"id": "sem", "categoria": "adulto_m", "wav": "sem.wav",
+         "caminho": "/banco/sem.wav", "texto": "   "},
+    ]
+
+    def test_verificar_referencias_lista_falhas_e_ignora_sem_texto(self):
+        asr = _ASRPorFicheiro({"ok1.wav": self.TEXTO_OK,
+                               "ma1.wav": "nada a ver com o texto gravado"})
+        resultados, ignoradas = mod._verificar_referencias(asr, self.VOZES)
+        self.assertEqual(ignoradas, ["sem"])
+        self.assertEqual(asr.caminhos, ["/banco/ok1.wav", "/banco/ma1.wav"])
+        self.assertEqual([r["id"] for r in resultados], ["ok1", "ma1"])
+        ok, mau = resultados
+        self.assertTrue(ok["ok"])
+        self.assertEqual(ok["regra"], "wer")
+        self.assertEqual(ok["wer"], 0.0)
+        self.assertEqual(ok["palavras_asr"], 16)
+        self.assertFalse(mau["ok"])
+        self.assertEqual(mau["regra"], "falhou")
+        self.assertGreater(mau["wer"], mod.ASR_WER_MAX)
+        self.assertEqual(mau["transcricao"], "nada a ver com o texto gravado")
+
+    def test_verificar_referencias_erro_da_asr_conta_como_falha(self):
+        asr = _ASRComErro()
+        resultados, ignoradas = mod._verificar_referencias(
+            asr, self.VOZES[:1])
+        self.assertEqual(ignoradas, [])
+        self.assertFalse(resultados[0]["ok"])
+        self.assertIn("ASR falhou", resultados[0]["erro"])
+
+    def _mocks(self, asr, erro=None):
+        from tts import voice_bank
+        p1 = mock.patch.object(voice_bank, "disponivel", return_value=True)
+        p2 = mock.patch.object(voice_bank, "vozes",
+                               return_value=[dict(v) for v in self.VOZES])
+        p3 = mock.patch.object(mod, "_carregar_asr",
+                               return_value=(asr, erro))
+        for p in (p1, p2, p3):
+            p.start()
+            self.addCleanup(p.stop)
+
+    def test_correr_so_referencia_com_falha_devolve_1_e_lista(self):
+        self._mocks(_ASRPorFicheiro({"ok1.wav": self.TEXTO_OK,
+                                     "ma1.wav": "nada a ver"}))
+        saida = io.StringIO()
+        with contextlib.redirect_stdout(saida):
+            rc = mod._correr_so_referencia(argparse.Namespace(
+                asr_modelo="small"))
+        self.assertEqual(rc, 1)
+        txt = saida.getvalue()
+        self.assertIn("FALHA ma1", txt)
+        self.assertNotIn("FALHA ok1", txt)
+        self.assertIn("Resultado: FALHOU", txt)
+
+    def test_correr_so_referencia_sem_asr_devolve_2(self):
+        self._mocks(None, erro="modelo em falta")
+        saida = io.StringIO()
+        with contextlib.redirect_stdout(saida):
+            rc = mod._correr_so_referencia(argparse.Namespace(
+                asr_modelo="small"))
+        self.assertEqual(rc, 2)
+        self.assertIn("ASR indisponível", saida.getvalue())
+
+    def test_correr_so_referencia_banco_indisponivel(self):
+        from tts import voice_bank
+        with mock.patch.object(voice_bank, "disponivel", return_value=False):
+            with self.assertRaises(SystemExit):
+                mod._correr_so_referencia(argparse.Namespace(
+                    asr_modelo="small"))
+
+    def test_so_referencia_por_main_nao_escreve_json(self):
+        self._mocks(_ASRPorFicheiro({"ok1.wav": self.TEXTO_OK,
+                                     "ma1.wav": self.TEXTO_MAU}))
+        saida = io.StringIO()
+        with tempfile.TemporaryDirectory() as tmp:
+            with contextlib.redirect_stdout(saida):
+                rc = mod.main(["--so-referencia", "--saida",
+                               str(Path(tmp) / "nao_devia_existir.json")])
+            self.assertEqual(rc, 0)
+            self.assertEqual(list(Path(tmp).iterdir()), [])
+        txt = saida.getvalue()
+        self.assertIn("passam: 2 | falham: 0", txt)
+        self.assertIn("Nenhuma falha", txt)
+        self.assertIn("sem texto (ignorada): sem", txt)
+        self.assertIn("Resultado: OK", txt)
+
+    def test_so_referencia_opcoes_incompativeis(self):
+        args = mod._parse_args(["--so-referencia"])
+        self.assertTrue(args.so_referencia)
+        self.assertFalse(mod._parse_args([]).so_referencia)
+        for extra in (["--sem-asr"], ["--varias-vozes", "todas"],
+                      ["--voz-id", "x"], ["--ref-text", "abc"],
+                      ["--ref-audio", "x.wav"]):
+            with self.assertRaises(SystemExit):
+                mod.main(["--so-referencia"] + extra)
+
+
+class _ASRPorFicheiro:
+    """ASR simulado: transcrição depende do nome do WAV."""
+
+    def __init__(self, textos):
+        self.textos = textos
+        self.caminhos = []
+
+    def transcribe(self, caminho, **kwargs):
+        self.caminhos.append(str(caminho))
+        return [_Seg(self.textos[Path(caminho).name])], None
+
+
+class _ASRComErro:
+    def transcribe(self, *args, **kwargs):
+        raise RuntimeError("falha simulada")
 
 
 if __name__ == "__main__":
