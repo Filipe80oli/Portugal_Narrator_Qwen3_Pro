@@ -265,6 +265,51 @@ pronto mais depressa sem abrir uma thread por personagem. O VoiceDesign não é
 carregado nesta preparação: só entra depois, uma personagem de cada vez, para
 quem ficou sem voz do banco.
 
+## Verificar o banco com o ICL (`tools/verificar_icl_banco.py`)
+
+`tools/verificar_icl_banco.py` gera 2 segmentos individuais e 4 em lote com o
+`ref_text` real de uma voz do banco e mede três coisas: se o áudio é válido
+(F0 e duração), a transcrição automática (`faster-whisper`, modelo `small`) e
+a semelhança do falante. O resultado fica em `tools/icl_banco_resultado.json`
+(último resultado, histórico e resumo de várias vozes).
+
+```bash
+python tools/verificar_icl_banco.py                 # voz escolhida pelo banco
+python tools/verificar_icl_banco.py --voz-id <id> --sem-xvector
+python tools/verificar_icl_banco.py --varias-vozes todas \
+    --varias-categorias adulto_m,adulto_f,crianca_m,crianca_f \
+    --varias-por-categoria 2 --sem-xvector
+```
+
+### `--varias-vozes`
+
+Corre o mesmo teste, uma voz de cada vez, com o modelo carregado e os vetores
+do falante calculados uma só vez. Aceita `todas` (com `--varias-categorias` e
+`--varias-por-categoria N`, que escolhe N vozes por categoria, espaçadas pela
+ordem de F0) ou uma lista de IDs separada por vírgulas. No modo `todas`, as
+vozes sem `texto` ficam de fora; um ID pedido sem `texto` dá erro. Cada voz
+entra no histórico do JSON e o resumo comparativo fica em `varias_vozes`; o
+código de saída é 0 só se todas passarem.
+
+### Regra da ASR da referência curta
+
+O WAV de referência é transcrito e comparado com o `texto` do banco (WER e
+CER). Com 25 ou mais palavras, a referência passa só se `WER <= 0.35`. Com
+menos de 25 palavras também passa se `CER <= 0.20`: em referências curtas o
+ASR pode dividir ou juntar palavras e o WER sobe, mas o CER mostra que o texto
+confere. Os limites ficam em `meta.asr.limiares` (`wer_max`,
+`ref_palavras_curta`, `ref_cer_max`).
+
+### Critério do falante
+
+Cada segmento gerado é comparado com as vozes do banco pelo vetor do próprio
+Qwen (`ref_spk_embedding`, cosseno centrado na média das vozes). O bloco passa
+se a **mediana do ICL** dos 6 segmentos (2 individuais + 4 do lote) for
+**>= 0.50** (`FALANTE_MEDIANA_MIN`). A posição da voz pedida (1 = a mais
+parecida) e a margem por segmento ficam como aviso (`avisos_falante`), sem
+fazer falhar. A comparação x-vector não conta para o código de saída, salvo
+com `--exigir-xvector`; com `--sem-falante` esta parte não corre.
+
 ## Licenças
 
 As vozes do Gemini Studio são sintéticas, criadas pelo utilizador. O áudio
