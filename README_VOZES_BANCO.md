@@ -300,6 +300,13 @@ ASR pode dividir ou juntar palavras e o WER sobe, mas o CER mostra que o texto
 confere. Os limites ficam em `meta.asr.limiares` (`wer_max`,
 `ref_palavras_curta`, `ref_cer_max`).
 
+### `--so-referencia`
+
+Verifica só a ASR da referência de todas as vozes ativas do banco, em CPU e
+sem geração: transcreve o WAV de cada voz, aplica a regra da referência e
+lista as que falham. Devolve o código de saída 1 se alguma falhar (0 se todas
+passarem). Não altera o banco nem escreve o JSON do teste.
+
 ### Critério do falante
 
 Cada segmento gerado é comparado com as vozes do banco pelo vetor do próprio
