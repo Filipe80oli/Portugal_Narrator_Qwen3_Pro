@@ -1,15 +1,15 @@
 {
  "meta": {
-  "data": "2026-12-25 12:35",
+  "data": "2026-12-26 14:59",
   "gpu": "NVIDIA GeForce RTX 3090",
   "modelo": "N:\\laboratório\\tts-studio\\pyqt6\\modelos\\Qwen3-TTS-12Hz-1.7B-Base",
-  "voz": "pt_pt_crianca_menino_01_martim",
+  "voz": "patricia_lourenco",
   "voz_origem": "varias (banco)",
-  "voz_categoria": "crianca_m",
-  "voz_f0_hz": 321.3,
-  "f0_ref": 294.8,
-  "ref_duracao_s": 7.36,
-  "ref_text": "Atenção, tripulação! Levantem as velas que o vento de leste vai levar o nosso barco até à Ilha dos Dragões!",
+  "voz_categoria": "narrador",
+  "voz_f0_hz": 190.5,
+  "f0_ref": 190.3,
+  "ref_duracao_s": 11.32,
+  "ref_text": "Bem-vindos a mais um episódio do Podcast Ecológica. Hoje tenho comigo uma pessoa que faz parte da minha vida de uma forma muito especial e que eu diria que é uma das pessoas que mais contribuiu...",
   "textos_origem": "Contando Milagres - Nicholas Sparks.analysis.json",
   "textos": [
    "Mas não foi só aos livros que se dedicou. Com seu desejo de ajudar o próximo, Geraldo desenvolveu diversos projetos sociais que se tornaram sua grande paixão.",
@@ -17,7 +17,7 @@
    "Tanner dedicara grande parte do último mês a separar os pertences de seus avós, refletindo sobre os meses que vivera com a avó havia tão pouco tempo.",
    "Ele olhou para trás uma última vez, lembrando-se com saudade dela e do avô. Seus avós foram os únicos pais que ele tivera, já que sua mãe, solteira na época, morrera minutos depois de dar à luz."
   ],
-  "carga_s": 92.1,
+  "carga_s": 137.6,
   "warmup_ok": true,
   "passou": true,
   "passou_asr": true,
@@ -39,13 +39,13 @@
    },
    "nota": "limiares: WER <= wer_max nos segmentos gerados; referência com menos de ref_palavras_curta palavras também passa se o CER <= ref_cer_max; números por extenso e em dígitos normalizados para dígitos (ex.: 'vinte e seis' = '26')",
    "ref": {
-    "wer": 0.1,
-    "cer": 0.019,
-    "palavras_ref": 20,
-    "palavras_asr": 20,
-    "transcricao": "Atenção tripulação, levantem as velas que o vento de leste vai levar o nosso arco até a ilha dos dragões.",
+    "wer": 0.027,
+    "cer": 0.005,
+    "palavras_ref": 37,
+    "palavras_asr": 37,
+    "transcricao": "Bem-vindos a mais um episódio do podcast Cológica. Hoje tenho comigo uma pessoa que faz parte da minha vida de uma forma muito especial e que eu diria que é uma das pessoas que mais contribuiu...",
     "repeticao": {
-     "palavras": 20,
+     "palavras": 37,
      "repetidas": 0,
      "fracao": 0.0,
      "ngrama_max": 0
@@ -60,7 +60,7 @@
    "dimensao": 2048,
    "metodo": "cosseno centrado na média das vozes do banco; posição entre as vozes do banco (1 = voz pedida)",
    "vozes_comparadas": 119,
-   "mediana_icl": 0.683,
+   "mediana_icl": 0.838,
    "segmentos_icl": 6,
    "mediana_xvector": null,
    "limiar_mediana": 0.5,
@@ -71,9 +71,9 @@
   },
   "nota": "Mede validação/F0/duração, transcrição automática (faster-whisper) e semelhança do falante pelo vetor do próprio Qwen (ref_spk_embedding, cosseno centrado na média das vozes do banco; o critério do bloco é a mediana dos cossenos do ICL >= 0.50 e a posição 1 + margem > 0 por segmento é aviso). O ref_text é comparado com uma transcrição automática, que pode ter erros próprios; números por extenso e em dígitos são normalizados para dígitos (ex.: 'vinte e seis' = '26'). O cosseno cru do vetor do Qwen não separa vozes (0.93–0.99); o cosseno centrado varia muito (0.42–0.68 no ICL, 0.34–0.42 no x-vector) e sobrepõe-se. Limiar do bloco do falante consolidado com 12 vozes do banco (mediana ICL >= 0.50 em todas; mínimo 0.564).",
   "banco": {
-   "voz_wav": "02_criancas_meninos/01_martim_8a_aventureiro.wav",
-   "voz_wav_hash": "8c0baff6cea32aae6c99abfef975d2c2",
-   "voz_bank_stamp": "01_martim_8a_aventureiro.wav|1793186964|359396",
+   "voz_wav": "narrador/local_patricia_lourenco.wav",
+   "voz_wav_hash": "ffdc5f84132336e71a40cf257b1d685a",
+   "voz_bank_stamp": "local_patricia_lourenco.wav|1793145814|543404",
    "indice": "L:\\laboratorio\\Portugal_Narrator_Qwen3_Pro\\voices\\banco_de_vozes\\indice.json",
    "indice_sha256": "722eb852f4a007d12996e35529f845dcd3b98f66adab09ee74a0e8087fce7d2e",
    "indice_mtime": "2026-12-25 10:46:10",
@@ -89,12 +89,12 @@
     true,
     true
    ],
-   "segundos": 59.2,
-   "segundos_por_segmento": 29.62,
+   "segundos": 49.7,
+   "segundos_por_segmento": 24.87,
    "validos": "2/2",
    "compativeis": "2/2",
-   "f0_media": 289.1,
-   "desvio_max_st": 1.96,
+   "f0_media": 177.4,
+   "desvio_max_st": 1.9,
    "voice_check": [
     null,
     null
@@ -102,19 +102,19 @@
    "chamadas_lote": 0,
    "chamadas_individuais": 2,
    "asr_ok": "2/2",
-   "wer_medio": 0.069,
-   "wer_max": 0.1,
+   "wer_medio": 0.174,
+   "wer_max": 0.2,
    "colagens_ref": 0,
    "colagens_outros": 0,
    "repeticoes": 0,
    "repeticao_fracao_max": 0.0,
-   "falante_ok": "0/2",
-   "cosseno_medio": 0.683,
-   "cosseno_min": 0.68,
-   "cosseno_mediana": 0.683,
-   "avisos_falante": 2,
-   "posicao_max": 3,
-   "margem_min": -0.017
+   "falante_ok": "2/2",
+   "cosseno_medio": 0.809,
+   "cosseno_min": 0.801,
+   "cosseno_mediana": 0.809,
+   "avisos_falante": 0,
+   "posicao_max": 1,
+   "margem_min": 0.377
   },
   "B_icl_lote": {
    "ok": [
@@ -123,12 +123,12 @@
     true,
     true
    ],
-   "segundos": 54.0,
-   "segundos_por_segmento": 13.49,
+   "segundos": 42.1,
+   "segundos_por_segmento": 10.52,
    "validos": "4/4",
    "compativeis": "4/4",
-   "f0_media": 270.1,
-   "desvio_max_st": 2.74,
+   "f0_media": 183.4,
+   "desvio_max_st": 0.9,
    "voice_check": [
     null,
     null,
@@ -138,19 +138,19 @@
    "chamadas_lote": 1,
    "chamadas_individuais": 0,
    "asr_ok": "4/4",
-   "wer_medio": 0.081,
-   "wer_max": 0.185,
+   "wer_medio": 0.103,
+   "wer_max": 0.2,
    "colagens_ref": 0,
    "colagens_outros": 0,
    "repeticoes": 0,
    "repeticao_fracao_max": 0.0,
-   "falante_ok": "0/4",
-   "cosseno_medio": 0.684,
-   "cosseno_min": 0.652,
-   "cosseno_mediana": 0.684,
-   "avisos_falante": 4,
-   "posicao_max": 3,
-   "margem_min": -0.022
+   "falante_ok": "4/4",
+   "cosseno_medio": 0.843,
+   "cosseno_min": 0.783,
+   "cosseno_mediana": 0.861,
+   "avisos_falante": 0,
+   "posicao_max": 1,
+   "margem_min": 0.36
   }
  },
  "blocos": {
@@ -159,17 +159,17 @@
     true,
     true
    ],
-   "dur": 59.2,
-   "s_por_seg": 29.62,
+   "dur": 49.7,
+   "s_por_seg": 24.87,
    "chamadas": [
     {
      "tipo": "prompt",
      "ref_audio": "anchor_banco.wav",
-     "ref_text": "Atenção, tripulação! Levantem as velas que o vento de leste vai levar o nosso barco até à Ilha dos Dragões!",
+     "ref_text": "Bem-vindos a mais um episódio do Podcast Ecológica. Hoje tenho comigo uma pessoa que faz parte da minha vida de uma forma muito especial e que eu diria que é uma das pessoas que mais contribuiu...",
      "x_vector_only_mode": false,
-     "dur": 0.079,
+     "dur": 0.063,
      "itens": 1,
-     "item_ref_text": "Atenção, tripulação! Levantem as velas que o vento de leste vai levar o nosso barco até à Ilha dos Dragões!",
+     "item_ref_text": "Bem-vindos a mais um episódio do Podcast Ecológica. Hoje tenho comigo uma pessoa que faz parte da minha vida de uma forma muito especial e que eu diria que é uma das pessoas que mais contribuiu...",
      "item_icl": true,
      "item_xvec": false,
      "tem_ref_code": true
@@ -185,7 +185,7 @@
      "temperature": 0.05,
      "top_p": 0.85,
      "max_new_tokens": 2000,
-     "dur": 37.22,
+     "dur": 32.56,
      "n_wavs": 1
     },
     {
@@ -199,7 +199,7 @@
      "temperature": 0.05,
      "top_p": 0.85,
      "max_new_tokens": 2000,
-     "dur": 21.83,
+     "dur": 16.99,
      "n_wavs": 1
     }
    ],
@@ -208,10 +208,10 @@
      "existe": true,
      "val_ok": true,
      "val_reason": "",
-     "f0": 263.3,
-     "dev_st": 1.96,
+     "f0": 170.5,
+     "dev_st": 1.9,
      "compat": true,
-     "dur_s": 9.64,
+     "dur_s": 8.4,
      "voice_check": null,
      "meta": {
       "mode": "clone",
@@ -219,13 +219,13 @@
       "validation": null
      },
      "asr": {
-      "wer": 0.037,
-      "cer": 0.006,
+      "wer": 0.148,
+      "cer": 0.058,
       "palavras_ref": 27,
-      "palavras_asr": 27,
-      "transcricao": "Mas não foi só os livros que se dedicou. Com seu desejo de ajudar o próximo, Geraldo desenvolveu diversos projetos sociais que se tornaram sua grande paixão.",
+      "palavras_asr": 29,
+      "transcricao": "mas não foi só aos livros que se dedicou, com seu desejo de ajudar o próximo geral do desenvolvimento de diversos projetos sociais que se tornaram sua grande paixão.",
       "repeticao": {
-       "palavras": 27,
+       "palavras": 29,
        "repetidas": 0,
        "fracao": 0.0,
        "ngrama_max": 0
@@ -248,24 +248,24 @@
      },
      "asr_ok": true,
      "falante": {
-      "cosseno": 0.685,
-      "posicao": 3,
+      "cosseno": 0.818,
+      "posicao": 1,
       "vozes_comparadas": 119,
-      "mais_proxima": "pt_pt_crianca_menino_07_tomas",
-      "cosseno_max": 0.702,
-      "margem": -0.017,
-      "ok": false
+      "mais_proxima": "patricia_lourenco",
+      "cosseno_max": 0.818,
+      "margem": 0.411,
+      "ok": true
      },
-     "falante_ok": false
+     "falante_ok": true
     },
     {
      "existe": true,
      "val_ok": true,
      "val_reason": "",
-     "f0": 315.0,
-     "dev_st": 1.15,
+     "f0": 184.4,
+     "dev_st": 0.55,
      "compat": true,
-     "dur_s": 4.5,
+     "dur_s": 4.54,
      "voice_check": null,
      "meta": {
       "mode": "clone",
@@ -273,13 +273,13 @@
       "validation": null
      },
      "asr": {
-      "wer": 0.1,
-      "cer": 0.028,
+      "wer": 0.2,
+      "cer": 0.07,
       "palavras_ref": 10,
-      "palavras_asr": 10,
-      "transcricao": "Ele realiza maravilhas que não se podem proscrutar. Milagres incontáveis.",
+      "palavras_asr": 11,
+      "transcricao": "Ele realiza maravilhas que não se podem para escutar milagres incontáveis.",
       "repeticao": {
-       "palavras": 10,
+       "palavras": 11,
        "repetidas": 0,
        "fracao": 0.0,
        "ngrama_max": 0
@@ -302,15 +302,15 @@
      },
      "asr_ok": true,
      "falante": {
-      "cosseno": 0.68,
-      "posicao": 3,
+      "cosseno": 0.801,
+      "posicao": 1,
       "vozes_comparadas": 119,
-      "mais_proxima": "pt_pt_crianca_menino_06_tiago",
-      "cosseno_max": 0.696,
-      "margem": -0.016,
-      "ok": false
+      "mais_proxima": "patricia_lourenco",
+      "cosseno_max": 0.801,
+      "margem": 0.377,
+      "ok": true
      },
-     "falante_ok": false
+     "falante_ok": true
     }
    ]
   },
@@ -321,8 +321,8 @@
     true,
     true
    ],
-   "dur": 54.0,
-   "s_por_seg": 13.49,
+   "dur": 42.1,
+   "s_por_seg": 10.52,
    "chamadas": [
     {
      "tipo": "gerar",
@@ -340,7 +340,7 @@
      "temperature": 0.05,
      "top_p": 0.85,
      "max_new_tokens": 2000,
-     "dur": 53.78,
+     "dur": 41.92,
      "n_wavs": 4
     }
    ],
@@ -349,10 +349,10 @@
      "existe": true,
      "val_ok": true,
      "val_reason": "",
-     "f0": 278.9,
-     "dev_st": 0.96,
+     "f0": 184.4,
+     "dev_st": 0.55,
      "compat": true,
-     "dur_s": 9.54,
+     "dur_s": 9.04,
      "voice_check": null,
      "meta": {
       "mode": "clone",
@@ -361,12 +361,12 @@
      },
      "asr": {
       "wer": 0.037,
-      "cer": 0.006,
+      "cer": 0.013,
       "palavras_ref": 27,
-      "palavras_asr": 27,
-      "transcricao": "Mas não foi só os livros que se dedicou. Com seu desejo de ajudar o próximo, Geraldo desenvolveu diversos projetos sociais que se tornaram sua grande paixão.",
+      "palavras_asr": 28,
+      "transcricao": "mas não foi só aos livros que se dedicou. Com seu desejo de ajudar o próximo, o Geraldo desenvolveu diversos projetos sociais que se tornaram sua grande paixão.",
       "repeticao": {
-       "palavras": 27,
+       "palavras": 28,
        "repetidas": 0,
        "fracao": 0.0,
        "ngrama_max": 0
@@ -399,24 +399,24 @@
      },
      "asr_ok": true,
      "falante": {
-      "cosseno": 0.694,
-      "posicao": 3,
+      "cosseno": 0.867,
+      "posicao": 1,
       "vozes_comparadas": 119,
-      "mais_proxima": "pt_pt_crianca_menino_07_tomas",
-      "cosseno_max": 0.71,
-      "margem": -0.016,
-      "ok": false
+      "mais_proxima": "patricia_lourenco",
+      "cosseno_max": 0.867,
+      "margem": 0.503,
+      "ok": true
      },
-     "falante_ok": false
+     "falante_ok": true
     },
     {
      "existe": true,
      "val_ok": true,
      "val_reason": "",
-     "f0": 279.0,
-     "dev_st": 0.95,
+     "f0": 184.9,
+     "dev_st": 0.5,
      "compat": true,
-     "dur_s": 4.74,
+     "dur_s": 4.0,
      "voice_check": null,
      "meta": {
       "mode": "clone",
@@ -424,13 +424,13 @@
       "validation": null
      },
      "asr": {
-      "wer": 0.1,
-      "cer": 0.028,
+      "wer": 0.2,
+      "cer": 0.07,
       "palavras_ref": 10,
-      "palavras_asr": 10,
-      "transcricao": "Ele realiza maravilhas que não se podem prescrutar milagres incontáveis.",
+      "palavras_asr": 11,
+      "transcricao": "ele realiza maravilhas que não se podem para escutar, milagres incontáveis.",
       "repeticao": {
-       "palavras": 10,
+       "palavras": 11,
        "repetidas": 0,
        "fracao": 0.0,
        "ngrama_max": 0
@@ -463,24 +463,24 @@
      },
      "asr_ok": true,
      "falante": {
-      "cosseno": 0.675,
-      "posicao": 3,
+      "cosseno": 0.783,
+      "posicao": 1,
       "vozes_comparadas": 119,
-      "mais_proxima": "pt_pt_crianca_menino_06_tiago",
-      "cosseno_max": 0.685,
-      "margem": -0.01,
-      "ok": false
+      "mais_proxima": "patricia_lourenco",
+      "cosseno_max": 0.783,
+      "margem": 0.36,
+      "ok": true
      },
-     "falante_ok": false
+     "falante_ok": true
     },
     {
      "existe": true,
      "val_ok": true,
      "val_reason": "",
-     "f0": 270.9,
-     "dev_st": 1.46,
+     "f0": 183.7,
+     "dev_st": 0.61,
      "compat": true,
-     "dur_s": 8.15,
+     "dur_s": 8.24,
      "voice_check": null,
      "meta": {
       "mode": "clone",
@@ -488,11 +488,11 @@
       "validation": null
      },
      "asr": {
-      "wer": 0.185,
-      "cer": 0.034,
+      "wer": 0.148,
+      "cer": 0.027,
       "palavras_ref": 27,
       "palavras_asr": 28,
-      "transcricao": "Taner dedicar a grande parte do último mês a separar os pretences de seus avós, refletindo sobre os meses que viveram com a avó havia tão pouco tempo.",
+      "transcricao": "Tener dedicar a grande parte do último mês a separar os pertences de seus avós, refletindo sobre os meses que viveram com a avó, havia tão pouco tempo.",
       "repeticao": {
        "palavras": 28,
        "repetidas": 0,
@@ -527,24 +527,24 @@
      },
      "asr_ok": true,
      "falante": {
-      "cosseno": 0.714,
-      "posicao": 3,
+      "cosseno": 0.864,
+      "posicao": 1,
       "vozes_comparadas": 119,
-      "mais_proxima": "pt_pt_crianca_menino_07_tomas",
-      "cosseno_max": 0.733,
-      "margem": -0.019,
-      "ok": false
+      "mais_proxima": "patricia_lourenco",
+      "cosseno_max": 0.864,
+      "margem": 0.465,
+      "ok": true
      },
-     "falante_ok": false
+     "falante_ok": true
     },
     {
      "existe": true,
      "val_ok": true,
      "val_reason": "",
-     "f0": 251.6,
-     "dev_st": 2.74,
+     "f0": 180.7,
+     "dev_st": 0.9,
      "compat": true,
-     "dur_s": 12.12,
+     "dur_s": 10.99,
      "voice_check": null,
      "meta": {
       "mode": "clone",
@@ -552,11 +552,11 @@
       "validation": null
      },
      "asr": {
-      "wer": 0.0,
-      "cer": 0.0,
+      "wer": 0.026,
+      "cer": 0.005,
       "palavras_ref": 38,
       "palavras_asr": 38,
-      "transcricao": "Ele olhou para trás uma última vez, lembrando-se com saudade dela e do avô. Seus avós foram os únicos pais que ele tivera, já que sua mãe, solteira na época, morrera minutos depois de dar à luz.",
+      "transcricao": "Ele olhou para trás uma última vez, lembrando-se com saudade dela e do avô. Seus avós foram os únicos pais que ele tivera, já que sua mãe solteira na época morreram minutos depois de dar à luz.",
       "repeticao": {
        "palavras": 38,
        "repetidas": 0,
@@ -591,15 +591,15 @@
      },
      "asr_ok": true,
      "falante": {
-      "cosseno": 0.652,
-      "posicao": 3,
+      "cosseno": 0.858,
+      "posicao": 1,
       "vozes_comparadas": 119,
-      "mais_proxima": "pt_pt_crianca_menino_07_tomas",
-      "cosseno_max": 0.674,
-      "margem": -0.022,
-      "ok": false
+      "mais_proxima": "patricia_lourenco",
+      "cosseno_max": 0.858,
+      "margem": 0.456,
+      "ok": true
      },
-     "falante_ok": false
+     "falante_ok": true
     }
    ]
   }
@@ -5299,57 +5299,1587 @@
      "margem_min": -0.022
     }
    }
+  },
+  {
+   "meta": {
+    "data": "2026-12-26 14:31",
+    "gpu": "NVIDIA GeForce RTX 3090",
+    "modelo": "N:\\laboratório\\tts-studio\\pyqt6\\modelos\\Qwen3-TTS-12Hz-1.7B-Base",
+    "voz": "pt_pt_mulheres_idosas_02_avo_alzira",
+    "voz_origem": "varias (banco)",
+    "voz_categoria": "idoso_f",
+    "voz_f0_hz": 197.8,
+    "f0_ref": 197.2,
+    "ref_duracao_s": 12.0,
+    "ref_text": "Quando o sol nasce, revela o que há de melhor em nós. Assim como revela o que há de melhor em Lipton Ice Tea. Uma refrescante e deliciosa combinação de chá e fruta. Lipton Ice Tea, baixa em calorias. Lipton, para ti.",
+    "textos_origem": "Contando Milagres - Nicholas Sparks.analysis.json",
+    "textos": [
+     "Mas não foi só aos livros que se dedicou. Com seu desejo de ajudar o próximo, Geraldo desenvolveu diversos projetos sociais que se tornaram sua grande paixão.",
+     "Ele realiza maravilhas que não se podem perscrutar, milagres incontáveis.",
+     "Tanner dedicara grande parte do último mês a separar os pertences de seus avós, refletindo sobre os meses que vivera com a avó havia tão pouco tempo.",
+     "Ele olhou para trás uma última vez, lembrando-se com saudade dela e do avô. Seus avós foram os únicos pais que ele tivera, já que sua mãe, solteira na época, morrera minutos depois de dar à luz."
+    ],
+    "carga_s": 137.6,
+    "warmup_ok": true,
+    "passou": true,
+    "passou_asr": true,
+    "passou_falante": true,
+    "passou_xvector": null,
+    "exigir_xvector": false,
+    "passou_final": true,
+    "asr": {
+     "motor": "faster-whisper",
+     "modelo": "small",
+     "disponivel": true,
+     "erro": null,
+     "limiares": {
+      "wer_max": 0.35,
+      "ref_palavras_curta": 25,
+      "ref_cer_max": 0.2,
+      "repeticao_fracao_max": 0.1,
+      "colagem_ngrama": 4
+     },
+     "nota": "limiares: WER <= wer_max nos segmentos gerados; referência com menos de ref_palavras_curta palavras também passa se o CER <= ref_cer_max; números por extenso e em dígitos normalizados para dígitos (ex.: 'vinte e seis' = '26')",
+     "ref": {
+      "wer": 0.048,
+      "cer": 0.01,
+      "palavras_ref": 42,
+      "palavras_asr": 41,
+      "transcricao": "Quando o sol nasce, revela o que há de melhor em nós. Assim como revela o que há de melhor em Lipton Ice Tea. Uma refrescante e deliciosa combinação de chá e fruta. Lipton Ice Tea baixa em calorias. Lipton Parti...",
+      "repeticao": {
+       "palavras": 41,
+       "repetidas": 0,
+       "fracao": 0.0,
+       "ngrama_max": 0
+      },
+      "regra": "wer",
+      "ok": true
+     }
+    },
+    "falante": {
+     "motor": "qwen",
+     "vetor": "ref_spk_embedding",
+     "dimensao": 2048,
+     "metodo": "cosseno centrado na média das vozes do banco; posição entre as vozes do banco (1 = voz pedida)",
+     "vozes_comparadas": 119,
+     "mediana_icl": 0.768,
+     "segmentos_icl": 6,
+     "mediana_xvector": null,
+     "limiar_mediana": 0.5,
+     "criterio": "mediana_icl >= 0.50 (bloco); posicao 1 + margem > 0 por segmento = aviso",
+     "disponivel": true,
+     "erro": null,
+     "nota": "o cosseno cru não separa vozes (0.93–0.99); o cosseno centrado varia muito (0.42–0.68 no ICL, 0.34–0.42 no x-vector) e sobrepõe-se; o critério é a posição e a margem (aviso). O critério do bloco é a mediana do ICL >= 0.50; a posição/margem por segmento é aviso e não faz falhar"
+    },
+    "nota": "Mede validação/F0/duração, transcrição automática (faster-whisper) e semelhança do falante pelo vetor do próprio Qwen (ref_spk_embedding, cosseno centrado na média das vozes do banco; o critério do bloco é a mediana dos cossenos do ICL >= 0.50 e a posição 1 + margem > 0 por segmento é aviso). O ref_text é comparado com uma transcrição automática, que pode ter erros próprios; números por extenso e em dígitos são normalizados para dígitos (ex.: 'vinte e seis' = '26'). O cosseno cru do vetor do Qwen não separa vozes (0.93–0.99); o cosseno centrado varia muito (0.42–0.68 no ICL, 0.34–0.42 no x-vector) e sobrepõe-se. Limiar do bloco do falante consolidado com 12 vozes do banco (mediana ICL >= 0.50 em todas; mínimo 0.564).",
+    "banco": {
+     "voz_wav": "09_mulheres_idosas/02_avo_alzira_82a_sabia.wav",
+     "voz_wav_hash": "81254d5a84e0f26f3a755f7a87c65684",
+     "voz_bank_stamp": "02_avo_alzira_82a_sabia.wav|1793143905|576044",
+     "indice": "L:\\laboratorio\\Portugal_Narrator_Qwen3_Pro\\voices\\banco_de_vozes\\indice.json",
+     "indice_sha256": "722eb852f4a007d12996e35529f845dcd3b98f66adab09ee74a0e8087fce7d2e",
+     "indice_mtime": "2026-12-25 10:46:10",
+     "indice_atualizado": "2026-12-23T10:32:51",
+     "indice_versao": 1,
+     "indice_fonte": "catalogo_no_lugar",
+     "indice_vozes": 161
+    }
+   },
+   "resumo": {
+    "A_icl_individual": {
+     "ok": [
+      true,
+      true
+     ],
+     "segundos": 64.6,
+     "segundos_por_segmento": 32.29,
+     "validos": "2/2",
+     "compativeis": "2/2",
+     "f0_media": 183.4,
+     "desvio_max_st": 3.48,
+     "voice_check": [
+      null,
+      null
+     ],
+     "chamadas_lote": 0,
+     "chamadas_individuais": 2,
+     "asr_ok": "2/2",
+     "wer_medio": 0.069,
+     "wer_max": 0.1,
+     "colagens_ref": 0,
+     "colagens_outros": 0,
+     "repeticoes": 0,
+     "repeticao_fracao_max": 0.0,
+     "falante_ok": "2/2",
+     "cosseno_medio": 0.74,
+     "cosseno_min": 0.718,
+     "cosseno_mediana": 0.74,
+     "avisos_falante": 0,
+     "posicao_max": 1,
+     "margem_min": 0.185
+    },
+    "B_icl_lote": {
+     "ok": [
+      true,
+      true,
+      true,
+      true
+     ],
+     "segundos": 62.8,
+     "segundos_por_segmento": 15.7,
+     "validos": "4/4",
+     "compativeis": "4/4",
+     "f0_media": 189.9,
+     "desvio_max_st": 1.04,
+     "voice_check": [
+      null,
+      null,
+      null,
+      null
+     ],
+     "chamadas_lote": 1,
+     "chamadas_individuais": 0,
+     "asr_ok": "4/4",
+     "wer_medio": 0.121,
+     "wer_max": 0.259,
+     "colagens_ref": 0,
+     "colagens_outros": 0,
+     "repeticoes": 0,
+     "repeticao_fracao_max": 0.0,
+     "falante_ok": "4/4",
+     "cosseno_medio": 0.773,
+     "cosseno_min": 0.746,
+     "cosseno_mediana": 0.778,
+     "avisos_falante": 0,
+     "posicao_max": 1,
+     "margem_min": 0.186
+    }
+   }
+  },
+  {
+   "meta": {
+    "data": "2026-12-26 14:34",
+    "gpu": "NVIDIA GeForce RTX 3090",
+    "modelo": "N:\\laboratório\\tts-studio\\pyqt6\\modelos\\Qwen3-TTS-12Hz-1.7B-Base",
+    "voz": "pt_pt_mulheres_idosas_01_dona_deolinda",
+    "voz_origem": "varias (banco)",
+    "voz_categoria": "idoso_f",
+    "voz_f0_hz": 234.5,
+    "f0_ref": 228.0,
+    "ref_duracao_s": 18.0,
+    "ref_text": "Vocês não veem, mas existe uma coisa espantosa à nossa volta, uma espécie de equilíbrio chamado ciclo da natureza. Essa abelha é um inseto polinizador. Quer dizer que anda para trás e para diante, de flor em flor, levando o pólen de uma planta para a outra, o que faz com que a...",
+    "textos_origem": "Contando Milagres - Nicholas Sparks.analysis.json",
+    "textos": [
+     "Mas não foi só aos livros que se dedicou. Com seu desejo de ajudar o próximo, Geraldo desenvolveu diversos projetos sociais que se tornaram sua grande paixão.",
+     "Ele realiza maravilhas que não se podem perscrutar, milagres incontáveis.",
+     "Tanner dedicara grande parte do último mês a separar os pertences de seus avós, refletindo sobre os meses que vivera com a avó havia tão pouco tempo.",
+     "Ele olhou para trás uma última vez, lembrando-se com saudade dela e do avô. Seus avós foram os únicos pais que ele tivera, já que sua mãe, solteira na época, morrera minutos depois de dar à luz."
+    ],
+    "carga_s": 137.6,
+    "warmup_ok": true,
+    "passou": true,
+    "passou_asr": true,
+    "passou_falante": true,
+    "passou_xvector": null,
+    "exigir_xvector": false,
+    "passou_final": true,
+    "asr": {
+     "motor": "faster-whisper",
+     "modelo": "small",
+     "disponivel": true,
+     "erro": null,
+     "limiares": {
+      "wer_max": 0.35,
+      "ref_palavras_curta": 25,
+      "ref_cer_max": 0.2,
+      "repeticao_fracao_max": 0.1,
+      "colagem_ngrama": 4
+     },
+     "nota": "limiares: WER <= wer_max nos segmentos gerados; referência com menos de ref_palavras_curta palavras também passa se o CER <= ref_cer_max; números por extenso e em dígitos normalizados para dígitos (ex.: 'vinte e seis' = '26')",
+     "ref": {
+      "wer": 0.057,
+      "cer": 0.015,
+      "palavras_ref": 53,
+      "palavras_asr": 52,
+      "transcricao": "Vocês não veem, mas existe uma coisa espantosa à nossa volta, uma espécie de equilíbrio chamado ciclo de natureza. Essa abelha é um inseto polinizador. Quer dizer que anda para trás e para diante, de flor em flor, levando o pólin de uma planta para a outra, o que faz com que...",
+      "repeticao": {
+       "palavras": 52,
+       "repetidas": 0,
+       "fracao": 0.0,
+       "ngrama_max": 0
+      },
+      "regra": "wer",
+      "ok": true
+     }
+    },
+    "falante": {
+     "motor": "qwen",
+     "vetor": "ref_spk_embedding",
+     "dimensao": 2048,
+     "metodo": "cosseno centrado na média das vozes do banco; posição entre as vozes do banco (1 = voz pedida)",
+     "vozes_comparadas": 119,
+     "mediana_icl": 0.657,
+     "segmentos_icl": 6,
+     "mediana_xvector": null,
+     "limiar_mediana": 0.5,
+     "criterio": "mediana_icl >= 0.50 (bloco); posicao 1 + margem > 0 por segmento = aviso",
+     "disponivel": true,
+     "erro": null,
+     "nota": "o cosseno cru não separa vozes (0.93–0.99); o cosseno centrado varia muito (0.42–0.68 no ICL, 0.34–0.42 no x-vector) e sobrepõe-se; o critério é a posição e a margem (aviso). O critério do bloco é a mediana do ICL >= 0.50; a posição/margem por segmento é aviso e não faz falhar"
+    },
+    "nota": "Mede validação/F0/duração, transcrição automática (faster-whisper) e semelhança do falante pelo vetor do próprio Qwen (ref_spk_embedding, cosseno centrado na média das vozes do banco; o critério do bloco é a mediana dos cossenos do ICL >= 0.50 e a posição 1 + margem > 0 por segmento é aviso). O ref_text é comparado com uma transcrição automática, que pode ter erros próprios; números por extenso e em dígitos são normalizados para dígitos (ex.: 'vinte e seis' = '26'). O cosseno cru do vetor do Qwen não separa vozes (0.93–0.99); o cosseno centrado varia muito (0.42–0.68 no ICL, 0.34–0.42 no x-vector) e sobrepõe-se. Limiar do bloco do falante consolidado com 12 vozes do banco (mediana ICL >= 0.50 em todas; mínimo 0.564).",
+    "banco": {
+     "voz_wav": "09_mulheres_idosas/01_dona_deolinda_78a_avo_doce.wav",
+     "voz_wav_hash": "74711f80b13ca93c943c80f4e4ac9ef3",
+     "voz_bank_stamp": "01_dona_deolinda_78a_avo_doce.wav|1793143902|864044",
+     "indice": "L:\\laboratorio\\Portugal_Narrator_Qwen3_Pro\\voices\\banco_de_vozes\\indice.json",
+     "indice_sha256": "722eb852f4a007d12996e35529f845dcd3b98f66adab09ee74a0e8087fce7d2e",
+     "indice_mtime": "2026-12-25 10:46:10",
+     "indice_atualizado": "2026-12-23T10:32:51",
+     "indice_versao": 1,
+     "indice_fonte": "catalogo_no_lugar",
+     "indice_vozes": 161
+    }
+   },
+   "resumo": {
+    "A_icl_individual": {
+     "ok": [
+      true,
+      true
+     ],
+     "segundos": 73.3,
+     "segundos_por_segmento": 36.67,
+     "validos": "2/2",
+     "compativeis": "2/2",
+     "f0_media": 180.2,
+     "desvio_max_st": 4.26,
+     "voice_check": [
+      null,
+      null
+     ],
+     "chamadas_lote": 0,
+     "chamadas_individuais": 2,
+     "asr_ok": "2/2",
+     "wer_medio": 0.069,
+     "wer_max": 0.1,
+     "colagens_ref": 0,
+     "colagens_outros": 0,
+     "repeticoes": 0,
+     "repeticao_fracao_max": 0.0,
+     "falante_ok": "2/2",
+     "cosseno_medio": 0.618,
+     "cosseno_min": 0.575,
+     "cosseno_mediana": 0.618,
+     "avisos_falante": 0,
+     "posicao_max": 1,
+     "margem_min": 0.122
+    },
+    "B_icl_lote": {
+     "ok": [
+      true,
+      true,
+      true,
+      true
+     ],
+     "segundos": 59.7,
+     "segundos_por_segmento": 14.93,
+     "validos": "4/4",
+     "compativeis": "4/4",
+     "f0_media": 212.9,
+     "desvio_max_st": 1.96,
+     "voice_check": [
+      null,
+      null,
+      null,
+      null
+     ],
+     "chamadas_lote": 1,
+     "chamadas_individuais": 0,
+     "asr_ok": "4/4",
+     "wer_medio": 0.112,
+     "wer_max": 0.222,
+     "colagens_ref": 0,
+     "colagens_outros": 0,
+     "repeticoes": 0,
+     "repeticao_fracao_max": 0.0,
+     "falante_ok": "4/4",
+     "cosseno_medio": 0.672,
+     "cosseno_min": 0.614,
+     "cosseno_mediana": 0.675,
+     "avisos_falante": 0,
+     "posicao_max": 1,
+     "margem_min": 0.106
+    }
+   }
+  },
+  {
+   "meta": {
+    "data": "2026-12-26 14:37",
+    "gpu": "NVIDIA GeForce RTX 3090",
+    "modelo": "N:\\laboratório\\tts-studio\\pyqt6\\modelos\\Qwen3-TTS-12Hz-1.7B-Base",
+    "voz": "pt_pt_homens_idosos_04_senhor_belmiro",
+    "voz_origem": "varias (banco)",
+    "voz_categoria": "idoso_m",
+    "voz_f0_hz": 89.4,
+    "f0_ref": 90.9,
+    "ref_duracao_s": 10.13,
+    "ref_text": "Vinte e cinco viagens aos mares dos gelos da Terra Nova. Vi tempestades que fariam ajoelhar o mais valente dos homens.",
+    "textos_origem": "Contando Milagres - Nicholas Sparks.analysis.json",
+    "textos": [
+     "Mas não foi só aos livros que se dedicou. Com seu desejo de ajudar o próximo, Geraldo desenvolveu diversos projetos sociais que se tornaram sua grande paixão.",
+     "Ele realiza maravilhas que não se podem perscrutar, milagres incontáveis.",
+     "Tanner dedicara grande parte do último mês a separar os pertences de seus avós, refletindo sobre os meses que vivera com a avó havia tão pouco tempo.",
+     "Ele olhou para trás uma última vez, lembrando-se com saudade dela e do avô. Seus avós foram os únicos pais que ele tivera, já que sua mãe, solteira na época, morrera minutos depois de dar à luz."
+    ],
+    "carga_s": 137.6,
+    "warmup_ok": true,
+    "passou": true,
+    "passou_asr": true,
+    "passou_falante": true,
+    "passou_xvector": null,
+    "exigir_xvector": false,
+    "passou_final": true,
+    "asr": {
+     "motor": "faster-whisper",
+     "modelo": "small",
+     "disponivel": true,
+     "erro": null,
+     "limiares": {
+      "wer_max": 0.35,
+      "ref_palavras_curta": 25,
+      "ref_cer_max": 0.2,
+      "repeticao_fracao_max": 0.1,
+      "colagem_ngrama": 4
+     },
+     "nota": "limiares: WER <= wer_max nos segmentos gerados; referência com menos de ref_palavras_curta palavras também passa se o CER <= ref_cer_max; números por extenso e em dígitos normalizados para dígitos (ex.: 'vinte e seis' = '26')",
+     "ref": {
+      "wer": 0.158,
+      "cer": 0.067,
+      "palavras_ref": 19,
+      "palavras_asr": 19,
+      "transcricao": "Vinte e cinco viagens aos mares dos gelos da Terra Nova. Vitemos estados que fariam joalhar o mais valente dos homens.",
+      "repeticao": {
+       "palavras": 19,
+       "repetidas": 0,
+       "fracao": 0.0,
+       "ngrama_max": 0
+      },
+      "regra": "wer",
+      "ok": true
+     }
+    },
+    "falante": {
+     "motor": "qwen",
+     "vetor": "ref_spk_embedding",
+     "dimensao": 2048,
+     "metodo": "cosseno centrado na média das vozes do banco; posição entre as vozes do banco (1 = voz pedida)",
+     "vozes_comparadas": 119,
+     "mediana_icl": 0.74,
+     "segmentos_icl": 6,
+     "mediana_xvector": null,
+     "limiar_mediana": 0.5,
+     "criterio": "mediana_icl >= 0.50 (bloco); posicao 1 + margem > 0 por segmento = aviso",
+     "disponivel": true,
+     "erro": null,
+     "nota": "o cosseno cru não separa vozes (0.93–0.99); o cosseno centrado varia muito (0.42–0.68 no ICL, 0.34–0.42 no x-vector) e sobrepõe-se; o critério é a posição e a margem (aviso). O critério do bloco é a mediana do ICL >= 0.50; a posição/margem por segmento é aviso e não faz falhar"
+    },
+    "nota": "Mede validação/F0/duração, transcrição automática (faster-whisper) e semelhança do falante pelo vetor do próprio Qwen (ref_spk_embedding, cosseno centrado na média das vozes do banco; o critério do bloco é a mediana dos cossenos do ICL >= 0.50 e a posição 1 + margem > 0 por segmento é aviso). O ref_text é comparado com uma transcrição automática, que pode ter erros próprios; números por extenso e em dígitos são normalizados para dígitos (ex.: 'vinte e seis' = '26'). O cosseno cru do vetor do Qwen não separa vozes (0.93–0.99); o cosseno centrado varia muito (0.42–0.68 no ICL, 0.34–0.42 no x-vector) e sobrepõe-se. Limiar do bloco do falante consolidado com 12 vozes do banco (mediana ICL >= 0.50 em todas; mínimo 0.564).",
+    "banco": {
+     "voz_wav": "10_homens_idosos/04_senhor_belmiro_79a_prof_emerito.wav",
+     "voz_wav_hash": "1110cc31f263c085964edeab5676fa0b",
+     "voz_bank_stamp": "04_senhor_belmiro_79a_prof_emerito.wav|1793186970|486360",
+     "indice": "L:\\laboratorio\\Portugal_Narrator_Qwen3_Pro\\voices\\banco_de_vozes\\indice.json",
+     "indice_sha256": "722eb852f4a007d12996e35529f845dcd3b98f66adab09ee74a0e8087fce7d2e",
+     "indice_mtime": "2026-12-25 10:46:10",
+     "indice_atualizado": "2026-12-23T10:32:51",
+     "indice_versao": 1,
+     "indice_fonte": "catalogo_no_lugar",
+     "indice_vozes": 161
+    }
+   },
+   "resumo": {
+    "A_icl_individual": {
+     "ok": [
+      true,
+      true
+     ],
+     "segundos": 83.3,
+     "segundos_por_segmento": 41.67,
+     "validos": "2/2",
+     "compativeis": "2/2",
+     "f0_media": 105.1,
+     "desvio_max_st": 2.58,
+     "voice_check": [
+      null,
+      null
+     ],
+     "chamadas_lote": 0,
+     "chamadas_individuais": 2,
+     "asr_ok": "2/2",
+     "wer_medio": 0.069,
+     "wer_max": 0.1,
+     "colagens_ref": 0,
+     "colagens_outros": 0,
+     "repeticoes": 0,
+     "repeticao_fracao_max": 0.0,
+     "falante_ok": "1/2",
+     "cosseno_medio": 0.744,
+     "cosseno_min": 0.731,
+     "cosseno_mediana": 0.744,
+     "avisos_falante": 1,
+     "posicao_max": 4,
+     "margem_min": -0.012
+    },
+    "B_icl_lote": {
+     "ok": [
+      true,
+      true,
+      true,
+      true
+     ],
+     "segundos": 71.0,
+     "segundos_por_segmento": 17.74,
+     "validos": "4/4",
+     "compativeis": "4/4",
+     "f0_media": 94.8,
+     "desvio_max_st": 2.89,
+     "voice_check": [
+      null,
+      null,
+      null,
+      null
+     ],
+     "chamadas_lote": 1,
+     "chamadas_individuais": 0,
+     "asr_ok": "4/4",
+     "wer_medio": 0.057,
+     "wer_max": 0.1,
+     "colagens_ref": 0,
+     "colagens_outros": 0,
+     "repeticoes": 0,
+     "repeticao_fracao_max": 0.0,
+     "falante_ok": "1/4",
+     "cosseno_medio": 0.747,
+     "cosseno_min": 0.718,
+     "cosseno_mediana": 0.74,
+     "avisos_falante": 3,
+     "posicao_max": 4,
+     "margem_min": -0.007
+    }
+   }
+  },
+  {
+   "meta": {
+    "data": "2026-12-26 14:39",
+    "gpu": "NVIDIA GeForce RTX 3090",
+    "modelo": "N:\\laboratório\\tts-studio\\pyqt6\\modelos\\Qwen3-TTS-12Hz-1.7B-Base",
+    "voz": "pt_pt_homens_idosos_03_avo_americo",
+    "voz_origem": "varias (banco)",
+    "voz_categoria": "idoso_m",
+    "voz_f0_hz": 125.7,
+    "f0_ref": 125.2,
+    "ref_duracao_s": 14.0,
+    "ref_text": "Eu tenho zona. Sempre fiz exercício. Como bem. Estou em forma. A dor é tão insuportável que me apetece arrancar a pele. Nunca ninguém me tinha falado da zona. Tem mais de 50 anos. Não desvalorize a zona. Fale já com o seu médico sobre como prevenir.",
+    "textos_origem": "Contando Milagres - Nicholas Sparks.analysis.json",
+    "textos": [
+     "Mas não foi só aos livros que se dedicou. Com seu desejo de ajudar o próximo, Geraldo desenvolveu diversos projetos sociais que se tornaram sua grande paixão.",
+     "Ele realiza maravilhas que não se podem perscrutar, milagres incontáveis.",
+     "Tanner dedicara grande parte do último mês a separar os pertences de seus avós, refletindo sobre os meses que vivera com a avó havia tão pouco tempo.",
+     "Ele olhou para trás uma última vez, lembrando-se com saudade dela e do avô. Seus avós foram os únicos pais que ele tivera, já que sua mãe, solteira na época, morrera minutos depois de dar à luz."
+    ],
+    "carga_s": 137.6,
+    "warmup_ok": true,
+    "passou": true,
+    "passou_asr": true,
+    "passou_falante": true,
+    "passou_xvector": null,
+    "exigir_xvector": false,
+    "passou_final": true,
+    "asr": {
+     "motor": "faster-whisper",
+     "modelo": "small",
+     "disponivel": true,
+     "erro": null,
+     "limiares": {
+      "wer_max": 0.35,
+      "ref_palavras_curta": 25,
+      "ref_cer_max": 0.2,
+      "repeticao_fracao_max": 0.1,
+      "colagem_ngrama": 4
+     },
+     "nota": "limiares: WER <= wer_max nos segmentos gerados; referência com menos de ref_palavras_curta palavras também passa se o CER <= ref_cer_max; números por extenso e em dígitos normalizados para dígitos (ex.: 'vinte e seis' = '26')",
+     "ref": {
+      "wer": 0.064,
+      "cer": 0.046,
+      "palavras_ref": 47,
+      "palavras_asr": 46,
+      "transcricao": "Eu tenho zona, sempre fiz exercício, como bem, estou em forma, a dor é tão insuportável que me apetece arrancar a pele. Nunca ninguém me tinha falado da zona. Tem mais de 50 anos? Não desvaloriz a zona. Falo já com o seu médico sobre como...",
+      "repeticao": {
+       "palavras": 46,
+       "repetidas": 0,
+       "fracao": 0.0,
+       "ngrama_max": 0
+      },
+      "regra": "wer",
+      "ok": true
+     }
+    },
+    "falante": {
+     "motor": "qwen",
+     "vetor": "ref_spk_embedding",
+     "dimensao": 2048,
+     "metodo": "cosseno centrado na média das vozes do banco; posição entre as vozes do banco (1 = voz pedida)",
+     "vozes_comparadas": 119,
+     "mediana_icl": 0.748,
+     "segmentos_icl": 6,
+     "mediana_xvector": null,
+     "limiar_mediana": 0.5,
+     "criterio": "mediana_icl >= 0.50 (bloco); posicao 1 + margem > 0 por segmento = aviso",
+     "disponivel": true,
+     "erro": null,
+     "nota": "o cosseno cru não separa vozes (0.93–0.99); o cosseno centrado varia muito (0.42–0.68 no ICL, 0.34–0.42 no x-vector) e sobrepõe-se; o critério é a posição e a margem (aviso). O critério do bloco é a mediana do ICL >= 0.50; a posição/margem por segmento é aviso e não faz falhar"
+    },
+    "nota": "Mede validação/F0/duração, transcrição automática (faster-whisper) e semelhança do falante pelo vetor do próprio Qwen (ref_spk_embedding, cosseno centrado na média das vozes do banco; o critério do bloco é a mediana dos cossenos do ICL >= 0.50 e a posição 1 + margem > 0 por segmento é aviso). O ref_text é comparado com uma transcrição automática, que pode ter erros próprios; números por extenso e em dígitos são normalizados para dígitos (ex.: 'vinte e seis' = '26'). O cosseno cru do vetor do Qwen não separa vozes (0.93–0.99); o cosseno centrado varia muito (0.42–0.68 no ICL, 0.34–0.42 no x-vector) e sobrepõe-se. Limiar do bloco do falante consolidado com 12 vozes do banco (mediana ICL >= 0.50 em todas; mínimo 0.564).",
+    "banco": {
+     "voz_wav": "10_homens_idosos/03_avo_americo_74a_alegre.wav",
+     "voz_wav_hash": "639e0efade64bf7d823606cbf39b195c",
+     "voz_bank_stamp": "03_avo_americo_74a_alegre.wav|1793143907|672044",
+     "indice": "L:\\laboratorio\\Portugal_Narrator_Qwen3_Pro\\voices\\banco_de_vozes\\indice.json",
+     "indice_sha256": "722eb852f4a007d12996e35529f845dcd3b98f66adab09ee74a0e8087fce7d2e",
+     "indice_mtime": "2026-12-25 10:46:10",
+     "indice_atualizado": "2026-12-23T10:32:51",
+     "indice_versao": 1,
+     "indice_fonte": "catalogo_no_lugar",
+     "indice_vozes": 161
+    }
+   },
+   "resumo": {
+    "A_icl_individual": {
+     "ok": [
+      true,
+      true
+     ],
+     "segundos": 51.6,
+     "segundos_por_segmento": 25.81,
+     "validos": "2/2",
+     "compativeis": "2/2",
+     "f0_media": 97.4,
+     "desvio_max_st": 4.4,
+     "voice_check": [
+      null,
+      null
+     ],
+     "chamadas_lote": 0,
+     "chamadas_individuais": 2,
+     "asr_ok": "2/2",
+     "wer_medio": 0.069,
+     "wer_max": 0.1,
+     "colagens_ref": 0,
+     "colagens_outros": 0,
+     "repeticoes": 0,
+     "repeticao_fracao_max": 0.0,
+     "falante_ok": "2/2",
+     "cosseno_medio": 0.738,
+     "cosseno_min": 0.729,
+     "cosseno_mediana": 0.738,
+     "avisos_falante": 0,
+     "posicao_max": 1,
+     "margem_min": 0.122
+    },
+    "B_icl_lote": {
+     "ok": [
+      true,
+      true,
+      true,
+      true
+     ],
+     "segundos": 47.1,
+     "segundos_por_segmento": 11.78,
+     "validos": "4/4",
+     "compativeis": "4/4",
+     "f0_media": 104.3,
+     "desvio_max_st": 4.03,
+     "voice_check": [
+      null,
+      null,
+      null,
+      null
+     ],
+     "chamadas_lote": 1,
+     "chamadas_individuais": 0,
+     "asr_ok": "4/4",
+     "wer_medio": 0.099,
+     "wer_max": 0.259,
+     "colagens_ref": 0,
+     "colagens_outros": 0,
+     "repeticoes": 0,
+     "repeticao_fracao_max": 0.0,
+     "falante_ok": "4/4",
+     "cosseno_medio": 0.766,
+     "cosseno_min": 0.742,
+     "cosseno_mediana": 0.768,
+     "avisos_falante": 0,
+     "posicao_max": 1,
+     "margem_min": 0.114
+    }
+   }
+  },
+  {
+   "meta": {
+    "data": "2026-12-26 14:41",
+    "gpu": "NVIDIA GeForce RTX 3090",
+    "modelo": "N:\\laboratório\\tts-studio\\pyqt6\\modelos\\Qwen3-TTS-12Hz-1.7B-Base",
+    "voz": "pt_pt_adol_rapariga_07_laura",
+    "voz_origem": "varias (banco)",
+    "voz_categoria": "jovem_f",
+    "voz_f0_hz": 187.2,
+    "f0_ref": 196.7,
+    "ref_duracao_s": 6.83,
+    "ref_text": "Não consigo parar de pensar no que aconteceu ontem à noite junto à estação. Nada daquilo fazia sentido nenhum.",
+    "textos_origem": "Contando Milagres - Nicholas Sparks.analysis.json",
+    "textos": [
+     "Mas não foi só aos livros que se dedicou. Com seu desejo de ajudar o próximo, Geraldo desenvolveu diversos projetos sociais que se tornaram sua grande paixão.",
+     "Ele realiza maravilhas que não se podem perscrutar, milagres incontáveis.",
+     "Tanner dedicara grande parte do último mês a separar os pertences de seus avós, refletindo sobre os meses que vivera com a avó havia tão pouco tempo.",
+     "Ele olhou para trás uma última vez, lembrando-se com saudade dela e do avô. Seus avós foram os únicos pais que ele tivera, já que sua mãe, solteira na época, morrera minutos depois de dar à luz."
+    ],
+    "carga_s": 137.6,
+    "warmup_ok": true,
+    "passou": true,
+    "passou_asr": true,
+    "passou_falante": true,
+    "passou_xvector": null,
+    "exigir_xvector": false,
+    "passou_final": true,
+    "asr": {
+     "motor": "faster-whisper",
+     "modelo": "small",
+     "disponivel": true,
+     "erro": null,
+     "limiares": {
+      "wer_max": 0.35,
+      "ref_palavras_curta": 25,
+      "ref_cer_max": 0.2,
+      "repeticao_fracao_max": 0.1,
+      "colagem_ngrama": 4
+     },
+     "nota": "limiares: WER <= wer_max nos segmentos gerados; referência com menos de ref_palavras_curta palavras também passa se o CER <= ref_cer_max; números por extenso e em dígitos normalizados para dígitos (ex.: 'vinte e seis' = '26')",
+     "ref": {
+      "wer": 0.0,
+      "cer": 0.0,
+      "palavras_ref": 19,
+      "palavras_asr": 19,
+      "transcricao": "Não consigo parar de pensar no que aconteceu ontem à noite junto à estação. Nada daquilo fazia sentido nenhum.",
+      "repeticao": {
+       "palavras": 19,
+       "repetidas": 0,
+       "fracao": 0.0,
+       "ngrama_max": 0
+      },
+      "regra": "wer",
+      "ok": true
+     }
+    },
+    "falante": {
+     "motor": "qwen",
+     "vetor": "ref_spk_embedding",
+     "dimensao": 2048,
+     "metodo": "cosseno centrado na média das vozes do banco; posição entre as vozes do banco (1 = voz pedida)",
+     "vozes_comparadas": 119,
+     "mediana_icl": 0.601,
+     "segmentos_icl": 6,
+     "mediana_xvector": null,
+     "limiar_mediana": 0.5,
+     "criterio": "mediana_icl >= 0.50 (bloco); posicao 1 + margem > 0 por segmento = aviso",
+     "disponivel": true,
+     "erro": null,
+     "nota": "o cosseno cru não separa vozes (0.93–0.99); o cosseno centrado varia muito (0.42–0.68 no ICL, 0.34–0.42 no x-vector) e sobrepõe-se; o critério é a posição e a margem (aviso). O critério do bloco é a mediana do ICL >= 0.50; a posição/margem por segmento é aviso e não faz falhar"
+    },
+    "nota": "Mede validação/F0/duração, transcrição automática (faster-whisper) e semelhança do falante pelo vetor do próprio Qwen (ref_spk_embedding, cosseno centrado na média das vozes do banco; o critério do bloco é a mediana dos cossenos do ICL >= 0.50 e a posição 1 + margem > 0 por segmento é aviso). O ref_text é comparado com uma transcrição automática, que pode ter erros próprios; números por extenso e em dígitos são normalizados para dígitos (ex.: 'vinte e seis' = '26'). O cosseno cru do vetor do Qwen não separa vozes (0.93–0.99); o cosseno centrado varia muito (0.42–0.68 no ICL, 0.34–0.42 no x-vector) e sobrepõe-se. Limiar do bloco do falante consolidado com 12 vozes do banco (mediana ICL >= 0.50 em todas; mínimo 0.564).",
+    "banco": {
+     "voz_wav": "03_adolescentes_raparigas/07_laura_16a_melancolica.wav",
+     "voz_wav_hash": "7c3bcd35038b41306f1f368fb00693eb",
+     "voz_bank_stamp": "07_laura_16a_melancolica.wav|1793186964|327652",
+     "indice": "L:\\laboratorio\\Portugal_Narrator_Qwen3_Pro\\voices\\banco_de_vozes\\indice.json",
+     "indice_sha256": "722eb852f4a007d12996e35529f845dcd3b98f66adab09ee74a0e8087fce7d2e",
+     "indice_mtime": "2026-12-25 10:46:10",
+     "indice_atualizado": "2026-12-23T10:32:51",
+     "indice_versao": 1,
+     "indice_fonte": "catalogo_no_lugar",
+     "indice_vozes": 161
+    }
+   },
+   "resumo": {
+    "A_icl_individual": {
+     "ok": [
+      true,
+      true
+     ],
+     "segundos": 68.2,
+     "segundos_por_segmento": 34.12,
+     "validos": "2/2",
+     "compativeis": "2/2",
+     "f0_media": 181.0,
+     "desvio_max_st": 2.21,
+     "voice_check": [
+      null,
+      null
+     ],
+     "chamadas_lote": 0,
+     "chamadas_individuais": 2,
+     "asr_ok": "2/2",
+     "wer_medio": 0.069,
+     "wer_max": 0.1,
+     "colagens_ref": 0,
+     "colagens_outros": 0,
+     "repeticoes": 0,
+     "repeticao_fracao_max": 0.0,
+     "falante_ok": "2/2",
+     "cosseno_medio": 0.593,
+     "cosseno_min": 0.563,
+     "cosseno_mediana": 0.593,
+     "avisos_falante": 0,
+     "posicao_max": 1,
+     "margem_min": 0.004
+    },
+    "B_icl_lote": {
+     "ok": [
+      true,
+      true,
+      true,
+      true
+     ],
+     "segundos": 54.7,
+     "segundos_por_segmento": 13.68,
+     "validos": "4/4",
+     "compativeis": "4/4",
+     "f0_media": 166.5,
+     "desvio_max_st": 3.46,
+     "voice_check": [
+      null,
+      null,
+      null,
+      null
+     ],
+     "chamadas_lote": 1,
+     "chamadas_individuais": 0,
+     "asr_ok": "4/4",
+     "wer_medio": 0.094,
+     "wer_max": 0.222,
+     "colagens_ref": 0,
+     "colagens_outros": 0,
+     "repeticoes": 0,
+     "repeticao_fracao_max": 0.0,
+     "falante_ok": "4/4",
+     "cosseno_medio": 0.6,
+     "cosseno_min": 0.581,
+     "cosseno_mediana": 0.601,
+     "avisos_falante": 0,
+     "posicao_max": 1,
+     "margem_min": 0.027
+    }
+   }
+  },
+  {
+   "meta": {
+    "data": "2026-12-26 14:45",
+    "gpu": "NVIDIA GeForce RTX 3090",
+    "modelo": "N:\\laboratório\\tts-studio\\pyqt6\\modelos\\Qwen3-TTS-12Hz-1.7B-Base",
+    "voz": "pt_pt_mulheres_jovens_02_joana",
+    "voz_origem": "varias (banco)",
+    "voz_categoria": "jovem_f",
+    "voz_f0_hz": 272.5,
+    "f0_ref": 271.5,
+    "ref_duracao_s": 17.93,
+    "ref_text": "a chupeta, ele abre os olhinhos. O novo Baby Born é mágico. Bebe o seu biberão e chora de verdade. Faz xixi na fralda. Que fofinho quando come a papinha. Depois faz cocó no seu bibé. Hora de dormir. Baby Born.",
+    "textos_origem": "Contando Milagres - Nicholas Sparks.analysis.json",
+    "textos": [
+     "Mas não foi só aos livros que se dedicou. Com seu desejo de ajudar o próximo, Geraldo desenvolveu diversos projetos sociais que se tornaram sua grande paixão.",
+     "Ele realiza maravilhas que não se podem perscrutar, milagres incontáveis.",
+     "Tanner dedicara grande parte do último mês a separar os pertences de seus avós, refletindo sobre os meses que vivera com a avó havia tão pouco tempo.",
+     "Ele olhou para trás uma última vez, lembrando-se com saudade dela e do avô. Seus avós foram os únicos pais que ele tivera, já que sua mãe, solteira na época, morrera minutos depois de dar à luz."
+    ],
+    "carga_s": 137.6,
+    "warmup_ok": true,
+    "passou": true,
+    "passou_asr": true,
+    "passou_falante": true,
+    "passou_xvector": null,
+    "exigir_xvector": false,
+    "passou_final": true,
+    "asr": {
+     "motor": "faster-whisper",
+     "modelo": "small",
+     "disponivel": true,
+     "erro": null,
+     "limiares": {
+      "wer_max": 0.35,
+      "ref_palavras_curta": 25,
+      "ref_cer_max": 0.2,
+      "repeticao_fracao_max": 0.1,
+      "colagem_ngrama": 4
+     },
+     "nota": "limiares: WER <= wer_max nos segmentos gerados; referência com menos de ref_palavras_curta palavras também passa se o CER <= ref_cer_max; números por extenso e em dígitos normalizados para dígitos (ex.: 'vinte e seis' = '26')",
+     "ref": {
+      "wer": 0.293,
+      "cer": 0.165,
+      "palavras_ref": 41,
+      "palavras_asr": 44,
+      "transcricao": "faz a chupeta e ele abre os olhinhos. O novo baby born é mágico. Beba o seu vibrão e chora da verdade. Faça assim na fralda. Que fofinho quando come a papinha. Depois faz qualquer um na sua vida. Hora de dormir. Baby born.",
+      "repeticao": {
+       "palavras": 44,
+       "repetidas": 0,
+       "fracao": 0.0,
+       "ngrama_max": 0
+      },
+      "regra": "wer",
+      "ok": true
+     }
+    },
+    "falante": {
+     "motor": "qwen",
+     "vetor": "ref_spk_embedding",
+     "dimensao": 2048,
+     "metodo": "cosseno centrado na média das vozes do banco; posição entre as vozes do banco (1 = voz pedida)",
+     "vozes_comparadas": 119,
+     "mediana_icl": 0.802,
+     "segmentos_icl": 6,
+     "mediana_xvector": null,
+     "limiar_mediana": 0.5,
+     "criterio": "mediana_icl >= 0.50 (bloco); posicao 1 + margem > 0 por segmento = aviso",
+     "disponivel": true,
+     "erro": null,
+     "nota": "o cosseno cru não separa vozes (0.93–0.99); o cosseno centrado varia muito (0.42–0.68 no ICL, 0.34–0.42 no x-vector) e sobrepõe-se; o critério é a posição e a margem (aviso). O critério do bloco é a mediana do ICL >= 0.50; a posição/margem por segmento é aviso e não faz falhar"
+    },
+    "nota": "Mede validação/F0/duração, transcrição automática (faster-whisper) e semelhança do falante pelo vetor do próprio Qwen (ref_spk_embedding, cosseno centrado na média das vozes do banco; o critério do bloco é a mediana dos cossenos do ICL >= 0.50 e a posição 1 + margem > 0 por segmento é aviso). O ref_text é comparado com uma transcrição automática, que pode ter erros próprios; números por extenso e em dígitos são normalizados para dígitos (ex.: 'vinte e seis' = '26'). O cosseno cru do vetor do Qwen não separa vozes (0.93–0.99); o cosseno centrado varia muito (0.42–0.68 no ICL, 0.34–0.42 no x-vector) e sobrepõe-se. Limiar do bloco do falante consolidado com 12 vozes do banco (mediana ICL >= 0.50 em todas; mínimo 0.564).",
+    "banco": {
+     "voz_wav": "05_mulheres_jovens/02_joana_22a.wav",
+     "voz_wav_hash": "9fdfc6da1d94374b83b9e9a23c490df4",
+     "voz_bank_stamp": "02_joana_22a.wav|1797930425|860498",
+     "indice": "L:\\laboratorio\\Portugal_Narrator_Qwen3_Pro\\voices\\banco_de_vozes\\indice.json",
+     "indice_sha256": "722eb852f4a007d12996e35529f845dcd3b98f66adab09ee74a0e8087fce7d2e",
+     "indice_mtime": "2026-12-25 10:46:10",
+     "indice_atualizado": "2026-12-23T10:32:51",
+     "indice_versao": 1,
+     "indice_fonte": "catalogo_no_lugar",
+     "indice_vozes": 161
+    }
+   },
+   "resumo": {
+    "A_icl_individual": {
+     "ok": [
+      true,
+      true
+     ],
+     "segundos": 54.0,
+     "segundos_por_segmento": 27.02,
+     "validos": "2/2",
+     "compativeis": "2/2",
+     "f0_media": 233.5,
+     "desvio_max_st": 5.85,
+     "voice_check": [
+      null,
+      null
+     ],
+     "chamadas_lote": 0,
+     "chamadas_individuais": 2,
+     "asr_ok": "2/2",
+     "wer_medio": 0.119,
+     "wer_max": 0.2,
+     "colagens_ref": 0,
+     "colagens_outros": 0,
+     "repeticoes": 0,
+     "repeticao_fracao_max": 0.0,
+     "falante_ok": "2/2",
+     "cosseno_medio": 0.721,
+     "cosseno_min": 0.591,
+     "cosseno_mediana": 0.721,
+     "avisos_falante": 0,
+     "posicao_max": 1,
+     "margem_min": 0.229
+    },
+    "B_icl_lote": {
+     "ok": [
+      true,
+      true,
+      true,
+      true
+     ],
+     "segundos": 74.7,
+     "segundos_por_segmento": 18.68,
+     "validos": "4/4",
+     "compativeis": "4/4",
+     "f0_media": 269.3,
+     "desvio_max_st": 2.83,
+     "voice_check": [
+      null,
+      null,
+      null,
+      null
+     ],
+     "chamadas_lote": 1,
+     "chamadas_individuais": 0,
+     "asr_ok": "4/4",
+     "wer_medio": 0.131,
+     "wer_max": 0.259,
+     "colagens_ref": 0,
+     "colagens_outros": 0,
+     "repeticoes": 0,
+     "repeticao_fracao_max": 0.0,
+     "falante_ok": "4/4",
+     "cosseno_medio": 0.807,
+     "cosseno_min": 0.783,
+     "cosseno_mediana": 0.802,
+     "avisos_falante": 0,
+     "posicao_max": 1,
+     "margem_min": 0.344
+    }
+   }
+  },
+  {
+   "meta": {
+    "data": "2026-12-26 14:52",
+    "gpu": "NVIDIA GeForce RTX 3090",
+    "modelo": "N:\\laboratório\\tts-studio\\pyqt6\\modelos\\Qwen3-TTS-12Hz-1.7B-Base",
+    "voz": "pt_pt_homens_jovens_01_pedro_ramos",
+    "voz_origem": "varias (banco)",
+    "voz_categoria": "jovem_m",
+    "voz_f0_hz": 108.8,
+    "f0_ref": 108.8,
+    "ref_duracao_s": 18.0,
+    "ref_text": "O site webaudiostore.com pertence à empresa de produções Audio Mediaphone, que está presente no mercado há mais de 20 anos. Poderá encontrar soluções e serviços de locução para qualquer tipo de projeto e em qualquer idioma. Visite o nosso site em webaudiostore.com, conheça os nossos serviços e entre em contato com a nossa equipe.",
+    "textos_origem": "Contando Milagres - Nicholas Sparks.analysis.json",
+    "textos": [
+     "Mas não foi só aos livros que se dedicou. Com seu desejo de ajudar o próximo, Geraldo desenvolveu diversos projetos sociais que se tornaram sua grande paixão.",
+     "Ele realiza maravilhas que não se podem perscrutar, milagres incontáveis.",
+     "Tanner dedicara grande parte do último mês a separar os pertences de seus avós, refletindo sobre os meses que vivera com a avó havia tão pouco tempo.",
+     "Ele olhou para trás uma última vez, lembrando-se com saudade dela e do avô. Seus avós foram os únicos pais que ele tivera, já que sua mãe, solteira na época, morrera minutos depois de dar à luz."
+    ],
+    "carga_s": 137.6,
+    "warmup_ok": true,
+    "passou": true,
+    "passou_asr": true,
+    "passou_falante": true,
+    "passou_xvector": null,
+    "exigir_xvector": false,
+    "passou_final": true,
+    "asr": {
+     "motor": "faster-whisper",
+     "modelo": "small",
+     "disponivel": true,
+     "erro": null,
+     "limiares": {
+      "wer_max": 0.35,
+      "ref_palavras_curta": 25,
+      "ref_cer_max": 0.2,
+      "repeticao_fracao_max": 0.1,
+      "colagem_ngrama": 4
+     },
+     "nota": "limiares: WER <= wer_max nos segmentos gerados; referência com menos de ref_palavras_curta palavras também passa se o CER <= ref_cer_max; números por extenso e em dígitos normalizados para dígitos (ex.: 'vinte e seis' = '26')",
+     "ref": {
+      "wer": 0.143,
+      "cer": 0.049,
+      "palavras_ref": 56,
+      "palavras_asr": 55,
+      "transcricao": "www.audiostore.com pertence à empresa de produções AudioMediaFone, que está presente no mercado há mais de 20 anos. Poderá encontrar soluções e serviços de locução para qualquer tipo de projeto e em qualquer idioma. Visita o nosso site em www.audiostore.com, conheça os nossos serviços e entre em contato com a nossa equipe.",
+      "repeticao": {
+       "palavras": 55,
+       "repetidas": 0,
+       "fracao": 0.0,
+       "ngrama_max": 0
+      },
+      "regra": "wer",
+      "ok": true
+     }
+    },
+    "falante": {
+     "motor": "qwen",
+     "vetor": "ref_spk_embedding",
+     "dimensao": 2048,
+     "metodo": "cosseno centrado na média das vozes do banco; posição entre as vozes do banco (1 = voz pedida)",
+     "vozes_comparadas": 119,
+     "mediana_icl": 0.784,
+     "segmentos_icl": 6,
+     "mediana_xvector": null,
+     "limiar_mediana": 0.5,
+     "criterio": "mediana_icl >= 0.50 (bloco); posicao 1 + margem > 0 por segmento = aviso",
+     "disponivel": true,
+     "erro": null,
+     "nota": "o cosseno cru não separa vozes (0.93–0.99); o cosseno centrado varia muito (0.42–0.68 no ICL, 0.34–0.42 no x-vector) e sobrepõe-se; o critério é a posição e a margem (aviso). O critério do bloco é a mediana do ICL >= 0.50; a posição/margem por segmento é aviso e não faz falhar"
+    },
+    "nota": "Mede validação/F0/duração, transcrição automática (faster-whisper) e semelhança do falante pelo vetor do próprio Qwen (ref_spk_embedding, cosseno centrado na média das vozes do banco; o critério do bloco é a mediana dos cossenos do ICL >= 0.50 e a posição 1 + margem > 0 por segmento é aviso). O ref_text é comparado com uma transcrição automática, que pode ter erros próprios; números por extenso e em dígitos são normalizados para dígitos (ex.: 'vinte e seis' = '26'). O cosseno cru do vetor do Qwen não separa vozes (0.93–0.99); o cosseno centrado varia muito (0.42–0.68 no ICL, 0.34–0.42 no x-vector) e sobrepõe-se. Limiar do bloco do falante consolidado com 12 vozes do banco (mediana ICL >= 0.50 em todas; mínimo 0.564).",
+    "banco": {
+     "voz_wav": "06_homens_jovens/01_pedro_ramos_24a.wav",
+     "voz_wav_hash": "baee81ce6aa54f2061b4acd7c17af33e",
+     "voz_bank_stamp": "01_pedro_ramos_24a.wav|1793143919|864044",
+     "indice": "L:\\laboratorio\\Portugal_Narrator_Qwen3_Pro\\voices\\banco_de_vozes\\indice.json",
+     "indice_sha256": "722eb852f4a007d12996e35529f845dcd3b98f66adab09ee74a0e8087fce7d2e",
+     "indice_mtime": "2026-12-25 10:46:10",
+     "indice_atualizado": "2026-12-23T10:32:51",
+     "indice_versao": 1,
+     "indice_fonte": "catalogo_no_lugar",
+     "indice_vozes": 161
+    }
+   },
+   "resumo": {
+    "A_icl_individual": {
+     "ok": [
+      true,
+      true
+     ],
+     "segundos": 362.7,
+     "segundos_por_segmento": 181.37,
+     "validos": "2/2",
+     "compativeis": "2/2",
+     "f0_media": 119.5,
+     "desvio_max_st": 1.68,
+     "voice_check": [
+      null,
+      null
+     ],
+     "chamadas_lote": 0,
+     "chamadas_individuais": 2,
+     "asr_ok": "2/2",
+     "wer_medio": 0.069,
+     "wer_max": 0.1,
+     "colagens_ref": 0,
+     "colagens_outros": 0,
+     "repeticoes": 0,
+     "repeticao_fracao_max": 0.0,
+     "falante_ok": "2/2",
+     "cosseno_medio": 0.784,
+     "cosseno_min": 0.784,
+     "cosseno_mediana": 0.784,
+     "avisos_falante": 0,
+     "posicao_max": 1,
+     "margem_min": 0.377
+    },
+    "B_icl_lote": {
+     "ok": [
+      true,
+      true,
+      true,
+      true
+     ],
+     "segundos": 56.5,
+     "segundos_por_segmento": 14.12,
+     "validos": "4/4",
+     "compativeis": "4/4",
+     "f0_media": 121.5,
+     "desvio_max_st": 3.62,
+     "voice_check": [
+      null,
+      null,
+      null,
+      null
+     ],
+     "chamadas_lote": 1,
+     "chamadas_individuais": 0,
+     "asr_ok": "4/4",
+     "wer_medio": 0.087,
+     "wer_max": 0.185,
+     "colagens_ref": 0,
+     "colagens_outros": 0,
+     "repeticoes": 0,
+     "repeticao_fracao_max": 0.0,
+     "falante_ok": "4/4",
+     "cosseno_medio": 0.786,
+     "cosseno_min": 0.716,
+     "cosseno_mediana": 0.793,
+     "avisos_falante": 0,
+     "posicao_max": 1,
+     "margem_min": 0.385
+    }
+   }
+  },
+  {
+   "meta": {
+    "data": "2026-12-26 14:54",
+    "gpu": "NVIDIA GeForce RTX 3090",
+    "modelo": "N:\\laboratório\\tts-studio\\pyqt6\\modelos\\Qwen3-TTS-12Hz-1.7B-Base",
+    "voz": "pt_pt_adol_rapaz_05_miguel",
+    "voz_origem": "varias (banco)",
+    "voz_categoria": "jovem_m",
+    "voz_f0_hz": 184.5,
+    "f0_ref": 184.5,
+    "ref_duracao_s": 5.35,
+    "ref_text": "Não me digam o que devo fazer. Eu sei perfeitamente cuidar de mim e vou descobrir o que esconderam.",
+    "textos_origem": "Contando Milagres - Nicholas Sparks.analysis.json",
+    "textos": [
+     "Mas não foi só aos livros que se dedicou. Com seu desejo de ajudar o próximo, Geraldo desenvolveu diversos projetos sociais que se tornaram sua grande paixão.",
+     "Ele realiza maravilhas que não se podem perscrutar, milagres incontáveis.",
+     "Tanner dedicara grande parte do último mês a separar os pertences de seus avós, refletindo sobre os meses que vivera com a avó havia tão pouco tempo.",
+     "Ele olhou para trás uma última vez, lembrando-se com saudade dela e do avô. Seus avós foram os únicos pais que ele tivera, já que sua mãe, solteira na época, morrera minutos depois de dar à luz."
+    ],
+    "carga_s": 137.6,
+    "warmup_ok": true,
+    "passou": true,
+    "passou_asr": true,
+    "passou_falante": true,
+    "passou_xvector": null,
+    "exigir_xvector": false,
+    "passou_final": true,
+    "asr": {
+     "motor": "faster-whisper",
+     "modelo": "small",
+     "disponivel": true,
+     "erro": null,
+     "limiares": {
+      "wer_max": 0.35,
+      "ref_palavras_curta": 25,
+      "ref_cer_max": 0.2,
+      "repeticao_fracao_max": 0.1,
+      "colagem_ngrama": 4
+     },
+     "nota": "limiares: WER <= wer_max nos segmentos gerados; referência com menos de ref_palavras_curta palavras também passa se o CER <= ref_cer_max; números por extenso e em dígitos normalizados para dígitos (ex.: 'vinte e seis' = '26')",
+     "ref": {
+      "wer": 0.105,
+      "cer": 0.021,
+      "palavras_ref": 19,
+      "palavras_asr": 20,
+      "transcricao": "Não me digam o que devo fazer. Eu sei perfeitamente cuidar de mim e vou descobrir o que os conderam.",
+      "repeticao": {
+       "palavras": 20,
+       "repetidas": 0,
+       "fracao": 0.0,
+       "ngrama_max": 0
+      },
+      "regra": "wer",
+      "ok": true
+     }
+    },
+    "falante": {
+     "motor": "qwen",
+     "vetor": "ref_spk_embedding",
+     "dimensao": 2048,
+     "metodo": "cosseno centrado na média das vozes do banco; posição entre as vozes do banco (1 = voz pedida)",
+     "vozes_comparadas": 119,
+     "mediana_icl": 0.589,
+     "segmentos_icl": 6,
+     "mediana_xvector": null,
+     "limiar_mediana": 0.5,
+     "criterio": "mediana_icl >= 0.50 (bloco); posicao 1 + margem > 0 por segmento = aviso",
+     "disponivel": true,
+     "erro": null,
+     "nota": "o cosseno cru não separa vozes (0.93–0.99); o cosseno centrado varia muito (0.42–0.68 no ICL, 0.34–0.42 no x-vector) e sobrepõe-se; o critério é a posição e a margem (aviso). O critério do bloco é a mediana do ICL >= 0.50; a posição/margem por segmento é aviso e não faz falhar"
+    },
+    "nota": "Mede validação/F0/duração, transcrição automática (faster-whisper) e semelhança do falante pelo vetor do próprio Qwen (ref_spk_embedding, cosseno centrado na média das vozes do banco; o critério do bloco é a mediana dos cossenos do ICL >= 0.50 e a posição 1 + margem > 0 por segmento é aviso). O ref_text é comparado com uma transcrição automática, que pode ter erros próprios; números por extenso e em dígitos são normalizados para dígitos (ex.: 'vinte e seis' = '26'). O cosseno cru do vetor do Qwen não separa vozes (0.93–0.99); o cosseno centrado varia muito (0.42–0.68 no ICL, 0.34–0.42 no x-vector) e sobrepõe-se. Limiar do bloco do falante consolidado com 12 vozes do banco (mediana ICL >= 0.50 em todas; mínimo 0.564).",
+    "banco": {
+     "voz_wav": "04_adolescentes_rapazes/05_miguel_15a_ansioso.wav",
+     "voz_wav_hash": "ddc9b24bbd8af8c7399cb341408c9a34",
+     "voz_bank_stamp": "05_miguel_15a_ansioso.wav|1797930335|256858",
+     "indice": "L:\\laboratorio\\Portugal_Narrator_Qwen3_Pro\\voices\\banco_de_vozes\\indice.json",
+     "indice_sha256": "722eb852f4a007d12996e35529f845dcd3b98f66adab09ee74a0e8087fce7d2e",
+     "indice_mtime": "2026-12-25 10:46:10",
+     "indice_atualizado": "2026-12-23T10:32:51",
+     "indice_versao": 1,
+     "indice_fonte": "catalogo_no_lugar",
+     "indice_vozes": 161
+    }
+   },
+   "resumo": {
+    "A_icl_individual": {
+     "ok": [
+      true,
+      true
+     ],
+     "segundos": 70.0,
+     "segundos_por_segmento": 34.98,
+     "validos": "2/2",
+     "compativeis": "2/2",
+     "f0_media": 164.3,
+     "desvio_max_st": 3.8,
+     "voice_check": [
+      null,
+      null
+     ],
+     "chamadas_lote": 0,
+     "chamadas_individuais": 2,
+     "asr_ok": "2/2",
+     "wer_medio": 0.069,
+     "wer_max": 0.1,
+     "colagens_ref": 0,
+     "colagens_outros": 0,
+     "repeticoes": 0,
+     "repeticao_fracao_max": 0.0,
+     "falante_ok": "2/2",
+     "cosseno_medio": 0.601,
+     "cosseno_min": 0.54,
+     "cosseno_mediana": 0.601,
+     "avisos_falante": 0,
+     "posicao_max": 1,
+     "margem_min": 0.0
+    },
+    "B_icl_lote": {
+     "ok": [
+      true,
+      true,
+      true,
+      true
+     ],
+     "segundos": 55.5,
+     "segundos_por_segmento": 13.87,
+     "validos": "4/4",
+     "compativeis": "4/4",
+     "f0_media": 168.4,
+     "desvio_max_st": 3.61,
+     "voice_check": [
+      null,
+      null,
+      null,
+      null
+     ],
+     "chamadas_lote": 1,
+     "chamadas_individuais": 0,
+     "asr_ok": "4/4",
+     "wer_medio": 0.094,
+     "wer_max": 0.222,
+     "colagens_ref": 0,
+     "colagens_outros": 0,
+     "repeticoes": 0,
+     "repeticao_fracao_max": 0.0,
+     "falante_ok": "3/4",
+     "cosseno_medio": 0.595,
+     "cosseno_min": 0.561,
+     "cosseno_mediana": 0.589,
+     "avisos_falante": 1,
+     "posicao_max": 2,
+     "margem_min": -0.006
+    }
+   }
+  },
+  {
+   "meta": {
+    "data": "2026-12-26 14:57",
+    "gpu": "NVIDIA GeForce RTX 3090",
+    "modelo": "N:\\laboratório\\tts-studio\\pyqt6\\modelos\\Qwen3-TTS-12Hz-1.7B-Base",
+    "voz": "pt_pt_homens_adultos_01_antonio_valente_narrador",
+    "voz_origem": "varias (banco)",
+    "voz_categoria": "narrador",
+    "voz_f0_hz": 94.4,
+    "f0_ref": 95.5,
+    "ref_duracao_s": 9.17,
+    "ref_text": "Vinte e cinco viagens aos mares dos gelos da Terra Nova. Vi tempestades que fariam ajoelhar o mais valente dos homens.",
+    "textos_origem": "Contando Milagres - Nicholas Sparks.analysis.json",
+    "textos": [
+     "Mas não foi só aos livros que se dedicou. Com seu desejo de ajudar o próximo, Geraldo desenvolveu diversos projetos sociais que se tornaram sua grande paixão.",
+     "Ele realiza maravilhas que não se podem perscrutar, milagres incontáveis.",
+     "Tanner dedicara grande parte do último mês a separar os pertences de seus avós, refletindo sobre os meses que vivera com a avó havia tão pouco tempo.",
+     "Ele olhou para trás uma última vez, lembrando-se com saudade dela e do avô. Seus avós foram os únicos pais que ele tivera, já que sua mãe, solteira na época, morrera minutos depois de dar à luz."
+    ],
+    "carga_s": 137.6,
+    "warmup_ok": true,
+    "passou": true,
+    "passou_asr": true,
+    "passou_falante": true,
+    "passou_xvector": null,
+    "exigir_xvector": false,
+    "passou_final": true,
+    "asr": {
+     "motor": "faster-whisper",
+     "modelo": "small",
+     "disponivel": true,
+     "erro": null,
+     "limiares": {
+      "wer_max": 0.35,
+      "ref_palavras_curta": 25,
+      "ref_cer_max": 0.2,
+      "repeticao_fracao_max": 0.1,
+      "colagem_ngrama": 4
+     },
+     "nota": "limiares: WER <= wer_max nos segmentos gerados; referência com menos de ref_palavras_curta palavras também passa se o CER <= ref_cer_max; números por extenso e em dígitos normalizados para dígitos (ex.: 'vinte e seis' = '26')",
+     "ref": {
+      "wer": 0.158,
+      "cer": 0.067,
+      "palavras_ref": 19,
+      "palavras_asr": 19,
+      "transcricao": "Vinte e cinco viagens aos mares dos gelos da terra nova. Vítem postados que fariam anjoalhar o mais valente dos homens.",
+      "repeticao": {
+       "palavras": 19,
+       "repetidas": 0,
+       "fracao": 0.0,
+       "ngrama_max": 0
+      },
+      "regra": "wer",
+      "ok": true
+     }
+    },
+    "falante": {
+     "motor": "qwen",
+     "vetor": "ref_spk_embedding",
+     "dimensao": 2048,
+     "metodo": "cosseno centrado na média das vozes do banco; posição entre as vozes do banco (1 = voz pedida)",
+     "vozes_comparadas": 119,
+     "mediana_icl": 0.71,
+     "segmentos_icl": 6,
+     "mediana_xvector": null,
+     "limiar_mediana": 0.5,
+     "criterio": "mediana_icl >= 0.50 (bloco); posicao 1 + margem > 0 por segmento = aviso",
+     "disponivel": true,
+     "erro": null,
+     "nota": "o cosseno cru não separa vozes (0.93–0.99); o cosseno centrado varia muito (0.42–0.68 no ICL, 0.34–0.42 no x-vector) e sobrepõe-se; o critério é a posição e a margem (aviso). O critério do bloco é a mediana do ICL >= 0.50; a posição/margem por segmento é aviso e não faz falhar"
+    },
+    "nota": "Mede validação/F0/duração, transcrição automática (faster-whisper) e semelhança do falante pelo vetor do próprio Qwen (ref_spk_embedding, cosseno centrado na média das vozes do banco; o critério do bloco é a mediana dos cossenos do ICL >= 0.50 e a posição 1 + margem > 0 por segmento é aviso). O ref_text é comparado com uma transcrição automática, que pode ter erros próprios; números por extenso e em dígitos são normalizados para dígitos (ex.: 'vinte e seis' = '26'). O cosseno cru do vetor do Qwen não separa vozes (0.93–0.99); o cosseno centrado varia muito (0.42–0.68 no ICL, 0.34–0.42 no x-vector) e sobrepõe-se. Limiar do bloco do falante consolidado com 12 vozes do banco (mediana ICL >= 0.50 em todas; mínimo 0.564).",
+    "banco": {
+     "voz_wav": "narrador/pt_pt_homens_adultos_01_antonio_valente.wav",
+     "voz_wav_hash": "3995c3551e4c1fc55caf8b226f3b2cf5",
+     "voz_bank_stamp": "pt_pt_homens_adultos_01_antonio_valente.wav|1793192878|440364",
+     "indice": "L:\\laboratorio\\Portugal_Narrator_Qwen3_Pro\\voices\\banco_de_vozes\\indice.json",
+     "indice_sha256": "722eb852f4a007d12996e35529f845dcd3b98f66adab09ee74a0e8087fce7d2e",
+     "indice_mtime": "2026-12-25 10:46:10",
+     "indice_atualizado": "2026-12-23T10:32:51",
+     "indice_versao": 1,
+     "indice_fonte": "catalogo_no_lugar",
+     "indice_vozes": 161
+    }
+   },
+   "resumo": {
+    "A_icl_individual": {
+     "ok": [
+      true,
+      true
+     ],
+     "segundos": 80.0,
+     "segundos_por_segmento": 40.02,
+     "validos": "2/2",
+     "compativeis": "2/2",
+     "f0_media": 101.6,
+     "desvio_max_st": 1.31,
+     "voice_check": [
+      null,
+      null
+     ],
+     "chamadas_lote": 0,
+     "chamadas_individuais": 2,
+     "asr_ok": "2/2",
+     "wer_medio": 0.05,
+     "wer_max": 0.1,
+     "colagens_ref": 0,
+     "colagens_outros": 0,
+     "repeticoes": 0,
+     "repeticao_fracao_max": 0.0,
+     "falante_ok": "0/2",
+     "cosseno_medio": 0.71,
+     "cosseno_min": 0.706,
+     "cosseno_mediana": 0.71,
+     "avisos_falante": 2,
+     "posicao_max": 4,
+     "margem_min": -0.012
+    },
+    "B_icl_lote": {
+     "ok": [
+      true,
+      true,
+      true,
+      true
+     ],
+     "segundos": 66.0,
+     "segundos_por_segmento": 16.5,
+     "validos": "4/4",
+     "compativeis": "4/4",
+     "f0_media": 96.2,
+     "desvio_max_st": 1.19,
+     "voice_check": [
+      null,
+      null,
+      null,
+      null
+     ],
+     "chamadas_lote": 1,
+     "chamadas_individuais": 0,
+     "asr_ok": "4/4",
+     "wer_medio": 0.105,
+     "wer_max": 0.259,
+     "colagens_ref": 0,
+     "colagens_outros": 0,
+     "repeticoes": 0,
+     "repeticao_fracao_max": 0.0,
+     "falante_ok": "1/4",
+     "cosseno_medio": 0.732,
+     "cosseno_min": 0.686,
+     "cosseno_mediana": 0.726,
+     "avisos_falante": 3,
+     "posicao_max": 5,
+     "margem_min": -0.015
+    }
+   }
+  },
+  {
+   "meta": {
+    "data": "2026-12-26 14:59",
+    "gpu": "NVIDIA GeForce RTX 3090",
+    "modelo": "N:\\laboratório\\tts-studio\\pyqt6\\modelos\\Qwen3-TTS-12Hz-1.7B-Base",
+    "voz": "patricia_lourenco",
+    "voz_origem": "varias (banco)",
+    "voz_categoria": "narrador",
+    "voz_f0_hz": 190.5,
+    "f0_ref": 190.3,
+    "ref_duracao_s": 11.32,
+    "ref_text": "Bem-vindos a mais um episódio do Podcast Ecológica. Hoje tenho comigo uma pessoa que faz parte da minha vida de uma forma muito especial e que eu diria que é uma das pessoas que mais contribuiu...",
+    "textos_origem": "Contando Milagres - Nicholas Sparks.analysis.json",
+    "textos": [
+     "Mas não foi só aos livros que se dedicou. Com seu desejo de ajudar o próximo, Geraldo desenvolveu diversos projetos sociais que se tornaram sua grande paixão.",
+     "Ele realiza maravilhas que não se podem perscrutar, milagres incontáveis.",
+     "Tanner dedicara grande parte do último mês a separar os pertences de seus avós, refletindo sobre os meses que vivera com a avó havia tão pouco tempo.",
+     "Ele olhou para trás uma última vez, lembrando-se com saudade dela e do avô. Seus avós foram os únicos pais que ele tivera, já que sua mãe, solteira na época, morrera minutos depois de dar à luz."
+    ],
+    "carga_s": 137.6,
+    "warmup_ok": true,
+    "passou": true,
+    "passou_asr": true,
+    "passou_falante": true,
+    "passou_xvector": null,
+    "exigir_xvector": false,
+    "passou_final": true,
+    "asr": {
+     "motor": "faster-whisper",
+     "modelo": "small",
+     "disponivel": true,
+     "erro": null,
+     "limiares": {
+      "wer_max": 0.35,
+      "ref_palavras_curta": 25,
+      "ref_cer_max": 0.2,
+      "repeticao_fracao_max": 0.1,
+      "colagem_ngrama": 4
+     },
+     "nota": "limiares: WER <= wer_max nos segmentos gerados; referência com menos de ref_palavras_curta palavras também passa se o CER <= ref_cer_max; números por extenso e em dígitos normalizados para dígitos (ex.: 'vinte e seis' = '26')",
+     "ref": {
+      "wer": 0.027,
+      "cer": 0.005,
+      "palavras_ref": 37,
+      "palavras_asr": 37,
+      "transcricao": "Bem-vindos a mais um episódio do podcast Cológica. Hoje tenho comigo uma pessoa que faz parte da minha vida de uma forma muito especial e que eu diria que é uma das pessoas que mais contribuiu...",
+      "repeticao": {
+       "palavras": 37,
+       "repetidas": 0,
+       "fracao": 0.0,
+       "ngrama_max": 0
+      },
+      "regra": "wer",
+      "ok": true
+     }
+    },
+    "falante": {
+     "motor": "qwen",
+     "vetor": "ref_spk_embedding",
+     "dimensao": 2048,
+     "metodo": "cosseno centrado na média das vozes do banco; posição entre as vozes do banco (1 = voz pedida)",
+     "vozes_comparadas": 119,
+     "mediana_icl": 0.838,
+     "segmentos_icl": 6,
+     "mediana_xvector": null,
+     "limiar_mediana": 0.5,
+     "criterio": "mediana_icl >= 0.50 (bloco); posicao 1 + margem > 0 por segmento = aviso",
+     "disponivel": true,
+     "erro": null,
+     "nota": "o cosseno cru não separa vozes (0.93–0.99); o cosseno centrado varia muito (0.42–0.68 no ICL, 0.34–0.42 no x-vector) e sobrepõe-se; o critério é a posição e a margem (aviso). O critério do bloco é a mediana do ICL >= 0.50; a posição/margem por segmento é aviso e não faz falhar"
+    },
+    "nota": "Mede validação/F0/duração, transcrição automática (faster-whisper) e semelhança do falante pelo vetor do próprio Qwen (ref_spk_embedding, cosseno centrado na média das vozes do banco; o critério do bloco é a mediana dos cossenos do ICL >= 0.50 e a posição 1 + margem > 0 por segmento é aviso). O ref_text é comparado com uma transcrição automática, que pode ter erros próprios; números por extenso e em dígitos são normalizados para dígitos (ex.: 'vinte e seis' = '26'). O cosseno cru do vetor do Qwen não separa vozes (0.93–0.99); o cosseno centrado varia muito (0.42–0.68 no ICL, 0.34–0.42 no x-vector) e sobrepõe-se. Limiar do bloco do falante consolidado com 12 vozes do banco (mediana ICL >= 0.50 em todas; mínimo 0.564).",
+    "banco": {
+     "voz_wav": "narrador/local_patricia_lourenco.wav",
+     "voz_wav_hash": "ffdc5f84132336e71a40cf257b1d685a",
+     "voz_bank_stamp": "local_patricia_lourenco.wav|1793145814|543404",
+     "indice": "L:\\laboratorio\\Portugal_Narrator_Qwen3_Pro\\voices\\banco_de_vozes\\indice.json",
+     "indice_sha256": "722eb852f4a007d12996e35529f845dcd3b98f66adab09ee74a0e8087fce7d2e",
+     "indice_mtime": "2026-12-25 10:46:10",
+     "indice_atualizado": "2026-12-23T10:32:51",
+     "indice_versao": 1,
+     "indice_fonte": "catalogo_no_lugar",
+     "indice_vozes": 161
+    }
+   },
+   "resumo": {
+    "A_icl_individual": {
+     "ok": [
+      true,
+      true
+     ],
+     "segundos": 49.7,
+     "segundos_por_segmento": 24.87,
+     "validos": "2/2",
+     "compativeis": "2/2",
+     "f0_media": 177.4,
+     "desvio_max_st": 1.9,
+     "voice_check": [
+      null,
+      null
+     ],
+     "chamadas_lote": 0,
+     "chamadas_individuais": 2,
+     "asr_ok": "2/2",
+     "wer_medio": 0.174,
+     "wer_max": 0.2,
+     "colagens_ref": 0,
+     "colagens_outros": 0,
+     "repeticoes": 0,
+     "repeticao_fracao_max": 0.0,
+     "falante_ok": "2/2",
+     "cosseno_medio": 0.809,
+     "cosseno_min": 0.801,
+     "cosseno_mediana": 0.809,
+     "avisos_falante": 0,
+     "posicao_max": 1,
+     "margem_min": 0.377
+    },
+    "B_icl_lote": {
+     "ok": [
+      true,
+      true,
+      true,
+      true
+     ],
+     "segundos": 42.1,
+     "segundos_por_segmento": 10.52,
+     "validos": "4/4",
+     "compativeis": "4/4",
+     "f0_media": 183.4,
+     "desvio_max_st": 0.9,
+     "voice_check": [
+      null,
+      null,
+      null,
+      null
+     ],
+     "chamadas_lote": 1,
+     "chamadas_individuais": 0,
+     "asr_ok": "4/4",
+     "wer_medio": 0.103,
+     "wer_max": 0.2,
+     "colagens_ref": 0,
+     "colagens_outros": 0,
+     "repeticoes": 0,
+     "repeticao_fracao_max": 0.0,
+     "falante_ok": "4/4",
+     "cosseno_medio": 0.843,
+     "cosseno_min": 0.783,
+     "cosseno_mediana": 0.861,
+     "avisos_falante": 0,
+     "posicao_max": 1,
+     "margem_min": 0.36
+    }
+   }
   }
  ],
  "varias_vozes": {
-  "data": "2026-12-25 12:35",
+  "data": "2026-12-26 14:59",
   "criterio": "mediana ICL >= 0.50",
   "textos_origem": "Contando Milagres - Nicholas Sparks.analysis.json",
   "asr_modelo": "small",
-  "total": 8,
-  "passaram_final": 8,
-  "passaram_falante": 8,
-  "mediana_min": 0.544,
-  "mediana_min_voz": "pt_pt_mulheres_adultas_18_celia_duarte",
-  "mediana_max": 0.81,
-  "mediana_max_voz": "pt_pt_homens_adultos_22_alvaro_cunhal_mendes",
+  "total": 10,
+  "passaram_final": 10,
+  "passaram_falante": 10,
+  "mediana_min": 0.589,
+  "mediana_min_voz": "pt_pt_adol_rapaz_05_miguel",
+  "mediana_max": 0.838,
+  "mediana_max_voz": "patricia_lourenco",
   "vozes": [
    {
-    "voz": "pt_pt_mulheres_adultas_18_celia_duarte",
-    "categoria": "adulto_f",
-    "f0_voz": 165.8,
-    "f0_ref": 164.0,
-    "mediana_icl": 0.544,
-    "segmentos_icl": 6,
-    "mediana_xvector": null,
-    "wer_max_icl": 0.185,
-    "passou_icl": true,
-    "passou_asr": true,
-    "passou_falante": true,
-    "passou_xvector": null,
-    "passou_final": true
-   },
-   {
-    "voz": "pt_pt_mulheres_adultas_12_lurdes_fonseca",
-    "categoria": "adulto_f",
-    "f0_voz": 233.2,
-    "f0_ref": 230.3,
-    "mediana_icl": 0.633,
-    "segmentos_icl": 6,
-    "mediana_xvector": null,
-    "wer_max_icl": 0.3,
-    "passou_icl": true,
-    "passou_asr": true,
-    "passou_falante": true,
-    "passou_xvector": null,
-    "passou_final": true
-   },
-   {
-    "voz": "pt_pt_homens_adultos_22_alvaro_cunhal_mendes",
-    "categoria": "adulto_m",
-    "f0_voz": 87.3,
-    "f0_ref": 88.8,
-    "mediana_icl": 0.81,
+    "voz": "pt_pt_mulheres_idosas_02_avo_alzira",
+    "categoria": "idoso_f",
+    "f0_voz": 197.8,
+    "f0_ref": 197.2,
+    "mediana_icl": 0.768,
     "segmentos_icl": 6,
     "mediana_xvector": null,
     "wer_max_icl": 0.259,
@@ -5360,14 +6890,14 @@
     "passou_final": true
    },
    {
-    "voz": "pt_pt_homens_adultos_11_vitor_baia_cunha",
-    "categoria": "adulto_m",
-    "f0_voz": 153.8,
-    "f0_ref": 156.2,
-    "mediana_icl": 0.76,
+    "voz": "pt_pt_mulheres_idosas_01_dona_deolinda",
+    "categoria": "idoso_f",
+    "f0_voz": 234.5,
+    "f0_ref": 228.0,
+    "mediana_icl": 0.657,
     "segmentos_icl": 6,
     "mediana_xvector": null,
-    "wer_max_icl": 0.3,
+    "wer_max_icl": 0.222,
     "passou_icl": true,
     "passou_asr": true,
     "passou_falante": true,
@@ -5375,11 +6905,26 @@
     "passou_final": true
    },
    {
-    "voz": "pt_pt_crianca_menina_04_leonor",
-    "categoria": "crianca_f",
-    "f0_voz": 267.8,
-    "f0_ref": 263.3,
-    "mediana_icl": 0.799,
+    "voz": "pt_pt_homens_idosos_04_senhor_belmiro",
+    "categoria": "idoso_m",
+    "f0_voz": 89.4,
+    "f0_ref": 90.9,
+    "mediana_icl": 0.74,
+    "segmentos_icl": 6,
+    "mediana_xvector": null,
+    "wer_max_icl": 0.1,
+    "passou_icl": true,
+    "passou_asr": true,
+    "passou_falante": true,
+    "passou_xvector": null,
+    "passou_final": true
+   },
+   {
+    "voz": "pt_pt_homens_idosos_03_avo_americo",
+    "categoria": "idoso_m",
+    "f0_voz": 125.7,
+    "f0_ref": 125.2,
+    "mediana_icl": 0.748,
     "segmentos_icl": 6,
     "mediana_xvector": null,
     "wer_max_icl": 0.259,
@@ -5390,14 +6935,14 @@
     "passou_final": true
    },
    {
-    "voz": "pt_pt_crianca_menina_06_mariana",
-    "categoria": "crianca_f",
-    "f0_voz": 347.3,
-    "f0_ref": 344.6,
-    "mediana_icl": 0.726,
+    "voz": "pt_pt_adol_rapariga_07_laura",
+    "categoria": "jovem_f",
+    "f0_voz": 187.2,
+    "f0_ref": 196.7,
+    "mediana_icl": 0.601,
     "segmentos_icl": 6,
     "mediana_xvector": null,
-    "wer_max_icl": 0.185,
+    "wer_max_icl": 0.222,
     "passou_icl": true,
     "passou_asr": true,
     "passou_falante": true,
@@ -5405,14 +6950,29 @@
     "passou_final": true
    },
    {
-    "voz": "pt_pt_crianca_menino_05_rodrigo",
-    "categoria": "crianca_m",
-    "f0_voz": 282.3,
-    "f0_ref": 282.3,
+    "voz": "pt_pt_mulheres_jovens_02_joana",
+    "categoria": "jovem_f",
+    "f0_voz": 272.5,
+    "f0_ref": 271.5,
+    "mediana_icl": 0.802,
+    "segmentos_icl": 6,
+    "mediana_xvector": null,
+    "wer_max_icl": 0.259,
+    "passou_icl": true,
+    "passou_asr": true,
+    "passou_falante": true,
+    "passou_xvector": null,
+    "passou_final": true
+   },
+   {
+    "voz": "pt_pt_homens_jovens_01_pedro_ramos",
+    "categoria": "jovem_m",
+    "f0_voz": 108.8,
+    "f0_ref": 108.8,
     "mediana_icl": 0.784,
     "segmentos_icl": 6,
     "mediana_xvector": null,
-    "wer_max_icl": 0.111,
+    "wer_max_icl": 0.185,
     "passou_icl": true,
     "passou_asr": true,
     "passou_falante": true,
@@ -5420,14 +6980,44 @@
     "passou_final": true
    },
    {
-    "voz": "pt_pt_crianca_menino_01_martim",
-    "categoria": "crianca_m",
-    "f0_voz": 321.3,
-    "f0_ref": 294.8,
-    "mediana_icl": 0.683,
+    "voz": "pt_pt_adol_rapaz_05_miguel",
+    "categoria": "jovem_m",
+    "f0_voz": 184.5,
+    "f0_ref": 184.5,
+    "mediana_icl": 0.589,
     "segmentos_icl": 6,
     "mediana_xvector": null,
-    "wer_max_icl": 0.185,
+    "wer_max_icl": 0.222,
+    "passou_icl": true,
+    "passou_asr": true,
+    "passou_falante": true,
+    "passou_xvector": null,
+    "passou_final": true
+   },
+   {
+    "voz": "pt_pt_homens_adultos_01_antonio_valente_narrador",
+    "categoria": "narrador",
+    "f0_voz": 94.4,
+    "f0_ref": 95.5,
+    "mediana_icl": 0.71,
+    "segmentos_icl": 6,
+    "mediana_xvector": null,
+    "wer_max_icl": 0.259,
+    "passou_icl": true,
+    "passou_asr": true,
+    "passou_falante": true,
+    "passou_xvector": null,
+    "passou_final": true
+   },
+   {
+    "voz": "patricia_lourenco",
+    "categoria": "narrador",
+    "f0_voz": 190.5,
+    "f0_ref": 190.3,
+    "mediana_icl": 0.838,
+    "segmentos_icl": 6,
+    "mediana_xvector": null,
+    "wer_max_icl": 0.2,
     "passou_icl": true,
     "passou_asr": true,
     "passou_falante": true,
