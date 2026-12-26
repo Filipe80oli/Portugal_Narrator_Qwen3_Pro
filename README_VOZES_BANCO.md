@@ -59,6 +59,18 @@ transcrição antiga e precisa de uma nova (`--transcrever` na importação).
 A voz sem transcrição que cubra o áudio continua a ser clonada só pelo
 timbre.
 
+### Corte local da voz do Rodrigo (2026-12-25)
+
+O WAV e o `texto` da voz `pt_pt_crianca_menino_05_rodrigo` foram encurtados
+para 2 frases (5,60 s, 16 palavras), só nesta máquina, em
+`voices/banco_de_vozes/`. Esta pasta e `_backups/` estão fora do Git: noutra
+máquina o corte não vem com o repositório e tem de ser reposto a partir do
+catálogo original. A reindexação normal preserva o corte; um índice refeito
+de raiz perde o `texto` curto (a voz passa a clonar só pelo timbre) e uma
+reimportação com `--refazer` repõe o WAV original. Os originais (14,0 s, 51
+palavras) estão em `_backups/rodrigo_wav_curto_20261225/` e
+`_backups/rodrigo_texto_curto_20261225/`.
+
 ## Usar o catálogo como banco (sem cópias)
 
 O banco atual é o próprio catálogo do Gemini Studio: `voices/banco_de_vozes/`
