@@ -26,6 +26,11 @@ from tts.worker_client import WorkerClient, WorkerError
 class CloneEngine(TTSEngine):
     """Lógica partilhada dos motores que clonam um WAV (XTTS-v2, VoxCPM2)."""
 
+    # A voz escolhe-se dentro do motor (âncora/banco/narrador): os itens de
+    # um lote não levam `bank_voice` nem `bank_voice_manual`, por isso a
+    # geração em lotes do TTSEngine não se aplica.
+    supports_batch = False
+
     # ── identidade do motor (preenchida nos filhos) ──────────────────────────
     clone_label = ""                  # nome curto em detalhes: "XTTS" / "VoxCPM2"
     ready_label = ""                  # nome no log de arranque: "XTTS-v2" / "VoxCPM2"

@@ -11,7 +11,11 @@
 #   * IDs de segmentos que não existem no elenco (órfãos);
 #   * nomes que colidem depois de normalizados (Jovem Boné / Jovem Bone);
 #   * referências por descrição no livro: quantas resolvem para o elenco e
-#     quais as frases mais frequentes que ficaram por resolver.
+#     quais as frases mais frequentes que ficaram por resolver;
+#   * falas cuja indicação («disse o Rui») nomeia outra personagem;
+#   * palavras do livro em falta nos segmentos (texto apagado);
+#   * aspas de ênfase tratadas como fala e falas sem travessão nem aspas no
+#     texto original (discurso indirecto marcado como fala).
 #
 # O relatório é construído em memória (nunca imprime), para poder ser mostrado
 # na janela de log da app a partir de uma thread de fundo.
@@ -44,6 +48,7 @@ from pathlib import Path
 from config.settings import ANALYSIS_DIR
 from core.speaker_attribution import (
     _RX_EPITHET,
+    _RX_HAS_VERB,
     _ROLE_CLASSES,
     _ROLE_WORD_RX,
     _YOUNG_RX,
@@ -126,26 +131,47 @@ def _term_owners(characters: dict, aliases: dict) -> dict[str, set[str]]:
     índice marca como ambíguos e descarta.
     """
     owners: dict[str, set[str]] = defaultdict(set)
-    for cid, data in characters.items():
-        if cid == "narrator":
-            continue
-        if not isinstance(data, dict):
-            data = {"name": str(data)}
-        terms = [
-            cid,
-            cid.replace("_", " "),
-            data.get("name", ""),
-            *_nickname_terms(data.get("name") or ""),
-            *_nickname_terms(cid),
-            *_description_terms(data.get("description") or ""),
-            *(aliases.get(cid, []) or []),
-        ]
+
+    def add(cid: str, terms) -> None:
         for term in terms:
             if not isinstance(term, str) or not term.strip():
                 continue
             key = _ref_key(term)
             if key:
                 owners[key].add(cid)
+
+    # Nomes e IDs de todo o elenco primeiro: um detalhe de descrição («mãe
+    # de Ana») não pode reclamar o nome próprio de outra personagem.
+    own_names: set[str] = set()
+    for cid, data in characters.items():
+        if cid == "narrator":
+            continue
+        if not isinstance(data, dict):
+            data = {"name": str(data)}
+        add(cid, [
+            cid,
+            cid.replace("_", " "),
+            data.get("name", ""),
+            *_nickname_terms(data.get("name") or ""),
+            *_nickname_terms(cid),
+            *(aliases.get(cid, []) or []),
+        ])
+        own_names.add(_ref_key(cid))
+        own_names.add(_ref_key(str(data.get("name") or "")))
+    own_names.discard("")
+    for cid, data in characters.items():
+        if cid == "narrator":
+            continue
+        if not isinstance(data, dict):
+            data = {"name": str(data)}
+        mine = {_ref_key(cid), _ref_key(str(data.get("name") or ""))}
+        terms = []
+        for term in _description_terms(data.get("description") or ""):
+            key = _ref_key(term)
+            if key and key in own_names and key not in mine:
+                continue
+            terms.append(term)
+        add(cid, terms)
     return owners
 
 
@@ -190,36 +216,52 @@ def _duplicate_ids(characters: dict) -> list[tuple[str, list[str]]]:
 
 # ─── Verificações sobre os segmentos ───────────────────────────────────────
 
-def _gender_clashes(segments: list[dict], characters: dict,
-                    top: int) -> tuple[int, list[str]]:
-    """Tags 'disse ela/ele' que contradizem o género do falante."""
+def _gender_clash_records(segments: list[dict],
+                          characters: dict) -> list[dict]:
+    """Registos de tags 'disse ela/ele' contra o género do falante."""
     gender_of = {
         cid: _character_gender(cid, data)
         for cid, data in characters.items()
         if cid != "narrator"
     }
-    clashes: list[str] = []
-    previous_speech: dict | None = None
-    for seg in segments:
+    records: list[dict] = []
+    previous_speech: tuple[int, dict] | None = None
+    for idx, seg in enumerate(segments):
         if seg.get("is_scene_break") or seg.get("is_chapter_break"):
             previous_speech = None
             continue
         if _is_speech(seg):
-            previous_speech = seg
+            previous_speech = (idx, seg)
             continue
-        if str(seg.get("type") or "").lower() == "dialogue_tag" and previous_speech:
+        if (str(seg.get("type") or "").lower() == "dialogue_tag"
+                and previous_speech):
+            speech_idx, speech = previous_speech
             tag = str(seg.get("text") or "")
             hinted = tag_gender(tag)
-            cid = str(previous_speech.get("character_id") or "")
+            cid = str(speech.get("character_id") or "")
             known = gender_of.get(cid)
             if hinted and cid != "narrator" and known and known != hinted:
-                clashes.append(
-                    f"{cid} ({_clip(previous_speech.get('text'), 60)}) "
-                    f"→ «{_clip(tag, 50)}»"
-                )
+                records.append({
+                    "index": speech_idx,
+                    "speaker": cid,
+                    "hinted": hinted,
+                    "tag": tag,
+                    "text": str(speech.get("text") or ""),
+                })
             previous_speech = None
             continue
         previous_speech = None
+    return records
+
+
+def _gender_clashes(segments: list[dict], characters: dict,
+                    top: int) -> tuple[int, list[str]]:
+    """Tags 'disse ela/ele' que contradizem o género do falante."""
+    clashes = [
+        f"{rec['speaker']} ({_clip(rec['text'], 60)}) "
+        f"→ «{_clip(rec['tag'], 50)}»"
+        for rec in _gender_clash_records(segments, characters)
+    ]
     return len(clashes), clashes[:top]
 
 
@@ -241,6 +283,55 @@ def _speech_counts(segments: list[dict]) -> Counter:
     )
 
 
+# ─── Inconsistências de atribuição nos segmentos ───────────────────────────
+
+def _tag_speaker_records(segments: list[dict], characters: dict,
+                         aliases: dict) -> list[dict]:
+    """Falas cuja indicação seguinte («disse o Rui») nomeia outra personagem.
+
+    Ex.: a fala está na Ana e a tag diz «— pediu o Rui.» — o nome na indicação
+    é do Rui. A correção proposta é o falante que a indicação nomeia.
+    """
+    from core.speaker_attribution import tag_name
+    index = _CharacterIndex(characters, aliases)
+    records: list[dict] = []
+    for pos, (fala, tag) in enumerate(zip(segments, segments[1:]), start=1):
+        if str(fala.get("type") or "").lower() != "dialogue":
+            continue
+        if str(tag.get("type") or "").lower() != "dialogue_tag":
+            continue
+        tag_text = str(tag.get("text") or "")
+        name = tag_name(tag_text, characters)
+        cid = index.resolve(name) if name else None
+        if not cid or cid == "narrator":
+            continue
+        speaker = str(fala.get("character_id") or "narrator")
+        if cid == speaker:
+            continue
+        records.append({
+            "pos": pos,
+            "index": pos - 1,
+            "speaker": speaker,
+            "target": cid,
+            "text": str(fala.get("text") or ""),
+            "tag": tag_text,
+        })
+    return records
+
+
+def _tag_speaker_mismatches(segments: list[dict], characters: dict,
+                            aliases: dict, top: int) -> tuple[int, list[str]]:
+    """Amostra das falas cuja indicação seguinte nomeia outra personagem."""
+    records = _tag_speaker_records(segments, characters, aliases)
+    samples = [
+        f"seg {rec['pos']}: fala de {rec['speaker']} "
+        f"({_clip(rec['text'], 50)}) → «{_clip(rec['tag'], 50)}» "
+        f"indica {rec['target']} (proposta: {rec['target']})"
+        for rec in records
+    ]
+    return len(records), samples[:top]
+
+
 # ─── Referências por descrição no texto do livro ───────────────────────────
 
 def _scan_epithets(text: str, characters: dict,
@@ -256,6 +347,389 @@ def _scan_epithets(text: str, characters: dict,
         else:
             unresolved[phrase.lower()] += 1
     return resolved, unresolved
+
+
+_CHAPTER_TITLE_RX = re.compile(
+    r"^\s*(?:cap[íi]tulo|chapter|parte|book|volume|pr[óo]logo|ep[íi]logo)\b.*$",
+    re.IGNORECASE | re.MULTILINE,
+)
+
+
+def _missing_text(book_text: str, segments: list[dict],
+                  top: int) -> tuple[int, list[str]]:
+    """Palavras do livro que não aparecem em nenhum segmento.
+
+    Exclui títulos de capítulo (não são texto narrado). Devolve o total de
+    palavras em falta e excertos do livro onde faltam, para localizar o
+    parágrafo apagado (a deduplicação apagava «— Não.» repetidos).
+    """
+    from difflib import SequenceMatcher
+    clean = _CHAPTER_TITLE_RX.sub(" ", book_text)
+    book = re.findall(r"\w+", clean.lower())
+    spoken_text = " ".join(str(s.get("text") or "") for s in segments)
+    spoken = re.findall(r"\w+", spoken_text.lower())
+    falta = Counter(book) - Counter(spoken)
+    total = sum(falta.values())
+    if not total:
+        return 0, []
+    matcher = SequenceMatcher(None, book, spoken, autojunk=True)
+    samples: list[str] = []
+    for op, i1, i2, _j1, _j2 in matcher.get_opcodes():
+        if op != "delete":
+            continue
+        words = book[i1:i2]
+        if not words:
+            continue
+        samples.append(
+            f"{len(words)} palavra(s) em falta: «…{' '.join(words[:30])}…»"
+        )
+        if len(samples) >= top:
+            break
+    return total, samples
+
+
+def _quote_open_before(book_text: str, at: int) -> str:
+    """Aspa que abre imediatamente antes de `at` (ou "" se não houver)."""
+    i = at - 1
+    while i >= 0 and book_text[i] in " \t":
+        i -= 1
+    return book_text[i] if i >= 0 and book_text[i] in "«\"“" else ""
+
+
+_QUOTE_CLOSE = {"«": "»", "\"": "\"", "“": "”"}
+
+
+def _emphasis_records(segments: list[dict], book_text: str) -> list[dict]:
+    """Falas entre aspas que, no livro, são aspas de ênfase a meio da frase.
+
+    Ex.: «Chamavam-lhe o «rei do bairro» e ele gostava»: o trecho está entre
+    aspas, mas não abre o parágrafo nem segue uma indicação (verbo dicendi) —
+    é ênfase, não fala. Uma fala legítima entre aspas abre o parágrafo ou
+    segue «»:» / um verbo de dizer.
+    """
+    lowered = book_text.lower()
+    records: list[dict] = []
+    for idx, seg in enumerate(segments):
+        if str(seg.get("type") or "").lower() != "dialogue":
+            continue
+        text = str(seg.get("text") or "").strip().strip('—–-"“”«» ')
+        if len(text) < 3:
+            continue
+        needle = text.lower()
+        start = 0
+        while True:
+            at = lowered.find(needle, start)
+            if at < 0:
+                break
+            start = at + len(needle)
+            open_q = _quote_open_before(book_text, at)
+            if not open_q:
+                continue
+            end = at + len(text)
+            rest = book_text[end:].lstrip()
+            if not rest.startswith(_QUOTE_CLOSE[open_q]):
+                continue
+            line_start = book_text.rfind("\n", 0, at) + 1
+            prefix = book_text[line_start:at].rstrip()
+            cut = max(prefix.rfind(ch) for ch in ".!?;:—–")
+            if cut >= 0:
+                prefix = prefix[cut + 1:].strip()
+            # Duas ou mais palavras antes das aspas, sem verbo de dizer:
+            # o trecho está a meio de uma frase, é ênfase.
+            if len(prefix.split()) < 2 or _RX_HAS_VERB.search(prefix):
+                continue
+            excerpt = book_text[max(line_start, at - 50):end + 30]
+            records.append({"index": idx, "text": text, "excerpt": excerpt})
+            break
+    return records
+
+
+def _emphasis_quotes(segments: list[dict], book_text: str,
+                     top: int) -> tuple[int, list[str]]:
+    """Amostra das aspas de ênfase tratadas como fala."""
+    records = _emphasis_records(segments, book_text)
+    samples = [
+        f"seg {rec['index'] + 1}: «{_clip(rec['text'], 50)}» está entre aspas "
+        f"de ênfase no livro («…{_clip(rec['excerpt'], 90)}…»)"
+        for rec in records
+    ]
+    return len(records), samples[:top]
+
+
+_SPEECH_MARKS = "—–-«»\"“”"
+
+
+def _unmarked_records(segments: list[dict], book_text: str) -> list[dict]:
+    """Falas cujo texto, no livro, não tem travessão nem aspas antes.
+
+    Sinal de discurso indirecto («Ela disse que voltaria mais tarde.») marcado
+    como fala: o original não abre um parágrafo de fala, por isso o trecho é
+    narração.
+    """
+    lowered = book_text.lower()
+    records: list[dict] = []
+    for idx, seg in enumerate(segments):
+        if str(seg.get("type") or "").lower() != "dialogue":
+            continue
+        text = str(seg.get("text") or "").strip().strip('—–-"“”«» ')
+        if len(text) < 8:
+            continue
+        at = lowered.find(text.lower())
+        if at < 0:
+            continue
+        before = book_text[:at].rstrip()
+        if before and before[-1] in _SPEECH_MARKS:
+            continue
+        line_start = book_text.rfind("\n", 0, at) + 1
+        excerpt = book_text[max(line_start, at - 50):at + len(text) + 30]
+        records.append({"index": idx, "text": text, "excerpt": excerpt})
+    return records
+
+
+def _unmarked_speech(segments: list[dict], book_text: str,
+                     top: int) -> tuple[int, list[str]]:
+    """Amostra das falas sem travessão nem aspas no livro."""
+    records = _unmarked_records(segments, book_text)
+    samples = [
+        f"seg {rec['index'] + 1}: «{_clip(rec['text'], 60)}» não tem travessão "
+        f"nem aspas no livro («…{_clip(rec['excerpt'], 90)}…»); pode ser "
+        f"discurso indirecto"
+        for rec in records
+    ]
+    return len(records), samples[:top]
+
+
+# ─── Lista estruturada de problemas (usada pelo «Corrigir Falas») ──────────
+#
+# Cada item da lista tem:
+#   segment                índice 0-based no array `segments` (None se global)
+#   number                 número do segmento tal como o relatório o mostra
+#                          (segment + 1; None se global)
+#   problem                chave curta (ver ISSUE_LABELS)
+#   label                  descrição legível do problema
+#   detail                 o que foi encontrado (texto curto)
+#   proposed_character_id  falante proposto, ou None
+#   proposed_type          tipo proposto ("narration"), ou None
+#   proposed_change        correção proposta, legível
+#   confidence             "alta" (proposta firme), "media" ou "baixa"
+#   priority               0 = tratar primeiro (posição em ISSUE_ORDER)
+#
+# O «Corrigir Falas» usa esta lista: as propostas firmes de falante
+# (`tag_speaker`) são aplicadas como correção proposta e os restantes
+# segmentos apontados entram primeiro na revisão, antes da amostra do livro.
+
+ISSUE_LABELS: dict[str, str] = {
+    "tag_speaker": "indicação nomeia outro falante",
+    "emphasis_quote": "aspas de ênfase tratadas como fala",
+    "unmarked_speech": "fala sem travessão nem aspas no livro",
+    "gender_clash": "tag de género em contradição",
+    "narrator_speech": "fala no narrador",
+    "missing_text": "texto do livro em falta",
+}
+ISSUE_ORDER: tuple[str, ...] = (
+    "tag_speaker", "emphasis_quote", "unmarked_speech",
+    "gender_clash", "narrator_speech", "missing_text",
+)
+
+
+def _unique_gender_candidate(characters: dict, gender: str | None) -> str | None:
+    """O único personagem do elenco com esse género (ou None)."""
+    if not gender:
+        return None
+    found = [
+        cid for cid, data in characters.items()
+        if cid != "narrator" and _character_gender(cid, data) == gender
+    ]
+    return found[0] if len(found) == 1 else None
+
+
+def _narrator_tag_gender(segments: list[dict]) -> dict[int, str]:
+    """Fala no narrador → género indicado pela tag seguinte («disse ela»)."""
+    hints: dict[int, str] = {}
+    for pos, (fala, tag) in enumerate(zip(segments, segments[1:])):
+        if not _is_speech(fala):
+            continue
+        if str(fala.get("character_id") or "narrator") not in ("", "narrator"):
+            continue
+        if str(tag.get("type") or "").lower() != "dialogue_tag":
+            continue
+        hinted = tag_gender(str(tag.get("text") or ""))
+        if hinted:
+            hints[pos] = hinted
+    return hints
+
+
+def collect_issues(segments: list[dict], characters: dict,
+                   aliases: dict | None = None,
+                   book_text: str | None = None) -> list[dict]:
+    """Lista estruturada de problemas da análise, ordenada por prioridade.
+
+    Sem `book_text` corre só as verificações dos segmentos (indicação,
+    género, falas no narrador). Com o texto do livro acrescenta as aspas de
+    ênfase, as falas sem marcador e o texto em falta. Não altera nada.
+    """
+    characters = characters if isinstance(characters, dict) else {}
+    aliases = aliases if isinstance(aliases, dict) else {}
+    segments = [s if isinstance(s, dict) else {} for s in (segments or [])]
+    best: dict[int, dict] = {}
+
+    def add(item: dict) -> None:
+        idx = item.get("segment")
+        if idx is None:
+            return
+        rank = ISSUE_ORDER.index(item["problem"])
+        current = best.get(idx)
+        if current is None or rank < ISSUE_ORDER.index(current["problem"]):
+            best[idx] = item
+
+    for rec in _tag_speaker_records(segments, characters, aliases):
+        target = rec["target"]
+        add({
+            "segment": rec["index"],
+            "problem": "tag_speaker",
+            "detail": f"«{_clip(rec['tag'], 50)}» indica {target}",
+            "proposed_character_id": target,
+            "proposed_type": None,
+            "proposed_change": f"falante: {rec['speaker']} → {target}",
+            "confidence": "alta",
+        })
+
+    for rec in _gender_clash_records(segments, characters):
+        target = _unique_gender_candidate(characters, rec["hinted"])
+        add({
+            "segment": rec["index"],
+            "problem": "gender_clash",
+            "detail": (f"«{_clip(rec['tag'], 50)}» pede género "
+                       f"{'feminino' if rec['hinted'] == 'f' else 'masculino'}; "
+                       f"o falante é {rec['speaker']}"),
+            "proposed_character_id": target,
+            "proposed_type": None,
+            "proposed_change": (f"falante: {rec['speaker']} → {target}"
+                                if target else "rever o falante"),
+            "confidence": "media",
+        })
+
+    hints = _narrator_tag_gender(segments)
+    for idx, seg in enumerate(segments):
+        if not _is_speech(seg):
+            continue
+        cid = str(seg.get("character_id") or "narrator")
+        if cid not in ("", "narrator"):
+            continue
+        hinted = hints.get(idx)
+        target = _unique_gender_candidate(characters, hinted) if hinted else None
+        if hinted:
+            detail = ("«disse ela/ele» pede género "
+                      + ("feminino" if hinted == "f" else "masculino"))
+        else:
+            detail = "sem indicação que nomeie alguém"
+        add({
+            "segment": idx,
+            "problem": "narrator_speech",
+            "detail": detail,
+            "proposed_character_id": target,
+            "proposed_type": None,
+            "proposed_change": (f"falante: narrator → {target}" if target
+                                else "rever o falante"),
+            "confidence": "media" if target else "baixa",
+        })
+
+    if book_text:
+        for rec in _emphasis_records(segments, book_text):
+            add({
+                "segment": rec["index"],
+                "problem": "emphasis_quote",
+                "detail": f"«{_clip(rec['text'], 50)}» está entre aspas de ênfase no livro",
+                "proposed_character_id": "narrator",
+                "proposed_type": "narration",
+                "proposed_change": "passar a narração",
+                "confidence": "alta",
+            })
+        for rec in _unmarked_records(segments, book_text):
+            add({
+                "segment": rec["index"],
+                "problem": "unmarked_speech",
+                "detail": "sem travessão nem aspas no livro; pode ser discurso indirecto",
+                "proposed_character_id": "narrator",
+                "proposed_type": "narration",
+                "proposed_change": "passar a narração",
+                "confidence": "media",
+            })
+
+    result = sorted(
+        best.values(),
+        key=lambda item: (ISSUE_ORDER.index(item["problem"]), item["segment"]),
+    )
+    for item in result:
+        item["label"] = ISSUE_LABELS[item["problem"]]
+        item["priority"] = ISSUE_ORDER.index(item["problem"])
+        item["number"] = item["segment"] + 1
+
+    if book_text:
+        _total, samples = _missing_text(book_text, segments, 5)
+        for sample in samples:
+            result.append({
+                "segment": None,
+                "number": None,
+                "problem": "missing_text",
+                "label": ISSUE_LABELS["missing_text"],
+                "detail": sample,
+                "proposed_character_id": None,
+                "proposed_type": None,
+                "proposed_change": "reanalisar o bloco de onde falta texto",
+                "confidence": "media",
+                "priority": ISSUE_ORDER.index("missing_text"),
+            })
+    return result
+
+
+def audit_issues(data: dict, book_text: str | None = None) -> list[dict]:
+    """Lista estruturada de problemas de uma análise guardada (dict)."""
+    characters = data.get("characters")
+    if not isinstance(characters, dict):
+        return []
+    aliases = data.get("aliases") if isinstance(data.get("aliases"), dict) else {}
+    return collect_issues(_segments_of(data), characters, aliases,
+                          book_text=book_text)
+
+
+def correction_plan(issues: list[dict]) -> dict:
+    """Separa a lista da auditoria pelo uso no «Corrigir Falas».
+
+    Devolve:
+      firm      {índice: cid} — propostas de falante para aplicar já:
+                `tag_speaker` (indicação que nomeia outro falante) e
+                `gender_clash` com um único candidato do género;
+      retype    {índice: "narration"} — propostas de tipo (aspas de ênfase,
+                discurso indirecto): o segmento deixa de ser fala;
+      priority  [índice, ...] — segmentos para o modelo rever primeiro;
+      hints     {índice: texto} — pista da auditoria para o modelo.
+
+    Os índices são os mesmos de `collect_issues` (0-based em `segments`).
+    """
+    firm: dict[int, str] = {}
+    retype: dict[int, str] = {}
+    priority: list[int] = []
+    hints: dict[int, str] = {}
+    for item in issues or []:
+        idx = item.get("segment")
+        if idx is None:
+            continue
+        idx = int(idx)
+        problem = str(item.get("problem") or "")
+        proposed = item.get("proposed_character_id")
+        if item.get("proposed_type") == "narration":
+            retype[idx] = "narration"
+            continue
+        if problem == "tag_speaker" or (problem == "gender_clash" and proposed):
+            if proposed:
+                firm[idx] = str(proposed)
+            continue
+        priority.append(idx)
+        if problem in ("gender_clash", "narrator_speech") and proposed:
+            hints[idx] = f"{item.get('detail') or ''}; proposta: {proposed}"
+    return {"firm": firm, "retype": retype,
+            "priority": priority, "hints": hints}
 
 
 def _load_book_text(book_file: str) -> tuple[str | None, str]:
@@ -393,6 +867,17 @@ def _report(path: Path, data: dict, top: int, read_text: bool) -> str:
     else:
         emit("  (nenhuma)")
 
+    # 6b. Falante na indicação diferente do falante
+    mismatches, mismatch_samples = _tag_speaker_mismatches(
+        segments, characters, aliases, top
+    )
+    section(f"Indicação nomeia outro falante ({mismatches})")
+    if mismatch_samples:
+        for line in mismatch_samples:
+            emit(f"  • {line}")
+    else:
+        emit("  (nenhuma)")
+
     # 7. IDs órfãos
     orphans = _orphan_ids(segments, characters)
     section(f"IDs de segmentos fora do elenco ({sum(orphans.values())} segmentos)")
@@ -428,6 +913,7 @@ def _report(path: Path, data: dict, top: int, read_text: bool) -> str:
         emit("  (nenhuma)")
 
     # 10. Texto do livro
+    text: str | None = None
     if read_text:
         section("Referências por descrição no livro")
         text, note = _load_book_text(str(data.get("book_file") or ""))
@@ -448,6 +934,57 @@ def _report(path: Path, data: dict, top: int, read_text: bool) -> str:
                     emit(f"    {count:>5}× {phrase}")
         else:
             emit(f"  ({note or 'livro indisponível'}; usa --sem-texto para omitir)")
+
+        if text:
+            # 11. Texto em falta
+            missing, missing_samples = _missing_text(text, segments, top)
+            section(f"Texto do livro em falta ({missing} palavras)")
+            if missing_samples:
+                for line in missing_samples:
+                    emit(f"  • {line}")
+            else:
+                emit("  (nenhum)")
+
+            # 12. Aspas de ênfase tratadas como fala
+            emphasis, emphasis_samples = _emphasis_quotes(
+                segments, text, top
+            )
+            section(f"Aspas de ênfase tratadas como fala ({emphasis})")
+            if emphasis_samples:
+                for line in emphasis_samples:
+                    emit(f"  • {line}")
+            else:
+                emit("  (nenhuma)")
+
+            # 13. Falas sem marcador no livro (discurso indirecto?)
+            unmarked, unmarked_samples = _unmarked_speech(
+                segments, text, top
+            )
+            section(f"Falas sem travessão nem aspas no livro ({unmarked})")
+            if unmarked_samples:
+                for line in unmarked_samples:
+                    emit(f"  • {line}")
+            else:
+                emit("  (nenhuma)")
+
+    # 14. Plano de correção: a lista estruturada que o «Corrigir Falas» usa
+    plan_text = text if read_text else None
+    try:
+        plan = collect_issues(segments, characters, aliases, book_text=plan_text)
+    except Exception:
+        plan = []
+    section(f"Plano de correção ({len(plan)} problemas, por prioridade)")
+    if plan:
+        shown = max(top, 12)
+        for item in plan[:shown]:
+            where = (f"seg {item['number']}"
+                     if item.get("segment") is not None else "livro")
+            emit(f"  {where:<8} {item['label']}: {item['detail']} "
+                 f"→ {item['proposed_change']}")
+        if len(plan) > shown:
+            emit(f"  … e mais {len(plan) - shown}")
+    else:
+        emit("  (nenhum)")
 
     emit("\n" + "=" * 70)
     return "\n".join(lines)

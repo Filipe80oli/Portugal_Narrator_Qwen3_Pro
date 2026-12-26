@@ -419,6 +419,9 @@ def fix_first_person_narration_misattributed_to_narrator(
 
     last_non_narrator_cid = None
     for idx, seg in enumerate(segments):
+        if seg.get("needs_review"):
+            # Texto reposto por falha de análise: fica no narrador para revisão.
+            continue
         cid = seg.get("character_id")
         if cid and cid != "narrator":
             last_non_narrator_cid = cid
@@ -528,6 +531,8 @@ def fix_known_errors(segments: List[Dict], characters: Dict) -> List[Dict]:
                     # separar a fala da tag que a acompanha.
                     same_type = seg_list[i].get("type") == seg_list[i+1].get("type")
                     if (same_speaker and same_type and cur and nxt
+                            and not seg_list[i].get("needs_review")
+                            and not seg_list[i+1].get("needs_review")
                             and not re.search(r'[.!?…]\s*$', cur) and nxt[0].islower()):
                         seg_list[i]["text"] = cur + " " + nxt
                         del seg_list[i+1]
@@ -541,6 +546,10 @@ def fix_known_errors(segments: List[Dict], characters: Dict) -> List[Dict]:
 
     for seg in segments:
             if not isinstance(seg, dict):
+                corrected.append(seg)
+                continue
+            if seg.get("needs_review"):
+                # Texto reposto por falha de análise: não dividir nem juntar.
                 corrected.append(seg)
                 continue
 

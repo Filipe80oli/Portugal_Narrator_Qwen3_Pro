@@ -459,13 +459,54 @@ def _clean_name(name: str) -> str:
     return name.strip(" .,;:!?\u2013\u2014-\"'\u201c\u201d")
 
 
-def tag_name(chunk: str) -> Optional[str]:
+def _is_feminine_name(name: str, characters: Dict[str, Any]) -> bool:
+    """True se `name` for o nome/ID de uma personagem feminina do elenco."""
+    key = _ref_key(name)
+    if not key or not isinstance(characters, dict):
+        return False
+    first = key.split()[0]
+    for cid, data in characters.items():
+        if cid == "narrator":
+            continue
+        if not isinstance(data, dict):
+            data = {"name": str(data)}
+        for candidate in (_ref_key(cid), _ref_key(str(data.get("name") or ""))):
+            if candidate and (candidate == key or candidate.split()[0] == first):
+                if _character_gender(cid, data) == "f":
+                    return True
+    return False
+
+
+def _is_other_character_name(term: str, cid: str,
+                             characters: Dict[str, Any]) -> bool:
+    """True se `term` for o ID ou o nome de outra personagem do elenco."""
+    key = _ref_key(term)
+    if not key or not isinstance(characters, dict):
+        return False
+    for other, data in characters.items():
+        if other == cid or other == "narrator":
+            continue
+        if not isinstance(data, dict):
+            data = {"name": str(data)}
+        for name in (other, str(data.get("name") or "")):
+            if _ref_key(name) == key:
+                return True
+    return False
+
+
+def tag_name(chunk: str,
+             characters: Optional[Dict[str, Any]] = None) -> Optional[str]:
     """Devolve o nome do falante numa tag de diálogo, se houver.
 
     Ex.: "exclamou Mitch." → "Mitch"; "disse o pai." → None (termo genérico,
     resolvido depois pelos aliases); "Kaitlyn perguntou." → "Kaitlyn";
     "disse a moça de cabelos escuros" → "moça de cabelos escuros" (descritor,
     resolvido pelo elenco em `_CharacterIndex`, nunca criado como personagem).
+
+    Em «disse a Marta», o artigo «a» pode ser sujeito (em PT-PT «a Marta
+    disse») e não o destinatário («disse à Marta»). Só o elenco decide: com
+    `characters`, o nome de uma personagem feminina conta como falante; um
+    nome masculino («disse a Vince») continua a ser destinatário (None).
     """
     if not chunk or not _RX_HAS_VERB.search(chunk):
         return None
@@ -510,7 +551,11 @@ def tag_name(chunk: str) -> Optional[str]:
     if match is after:
         antes_do_nome = chunk[max(0, match.start(1) - 2):match.start(1)]
         if antes_do_nome.strip() == "a":
-            return None
+            # «disse a Marta»: em PT-PT o «a» é sujeito se a Marta for uma
+            # personagem feminina do elenco; sem elenco, mantém a leitura
+            # antiga (destinatário) para não quebrar «disse a Vince».
+            if not (characters and _is_feminine_name(match.group(1), characters)):
+                return None
     name = _clean_name(match.group(1))
     if not name:
         return None
@@ -659,6 +704,10 @@ class _CharacterIndex:
             for term in _nickname_terms(cid):
                 self._add(term, cid)
             for term in _description_terms(data.get("description") or ""):
+                # Um detalhe da descrição («mãe de Ana») não pode roubar o
+                # nome próprio de outra personagem: IDs e nomes têm prioridade.
+                if _is_other_character_name(term, cid, characters):
+                    continue
                 self._add(term, cid)
             for term in (aliases or {}).get(cid, []) or []:
                 if isinstance(term, str):
@@ -945,7 +994,7 @@ def attribute_dialogue(
     for paragraph in paragraphs:
         chunks = _chunks(paragraph)
         for ci in range(0, len(chunks), 2):
-            name = tag_name(chunks[ci])
+            name = tag_name(chunks[ci], characters)
             if name:
                 key = _norm(name).split()[0]
                 tag_counts[key] = tag_counts.get(key, 0) + 1
@@ -1069,7 +1118,7 @@ def attribute_dialogue(
         strong_name: Dict[int, str] = {}
         weak_name: Dict[int, str] = {}
         for ci in range(0, len(chunks), 2):
-            name = tag_name(chunks[ci])
+            name = tag_name(chunks[ci], characters)
             if not name:
                 continue
             if ci - 1 in speech_segments:

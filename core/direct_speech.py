@@ -714,6 +714,15 @@ def _resolve_tag_subject(
         return None
     if tag.subject and tag.subject_kind == "role":
         return _resolve_role(tag.subject, index, characters)
+    if not tag.subject and tag.object:
+        # «disse a Marta»: o parser não conhece o elenco e guarda «Marta» como
+        # objecto indirecto («disse a Vince»). Se o nome for de uma personagem
+        # feminina, em PT-PT o «a» é sujeito; um destinatário masculino
+        # continua a ser objecto. Com sujeito antes do verbo («Ana disse a
+        # Marta»), o bloco anterior já devolveu a Ana.
+        cid = index.resolve(tag.object)
+        if cid and cid != "narrator" and _gender_of(cid, characters) == "f":
+            return cid
     if tag.gender:
         pool = [
             cid for cid in local_ids

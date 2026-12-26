@@ -338,6 +338,129 @@ class TestCorrectionController(unittest.TestCase):
         )
 
 
+class TestAuditListInController(unittest.TestCase):
+    """A lista da auditoria trata primeiro; a proposta firme é aplicada."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        self.path = _write_analysis(self.root)
+        self._history_patch = mock.patch.object(
+            analysis_audit, "AUDIT_HISTORY_DIR", self.root / "audit_history"
+        )
+        self._history_patch.start()
+        self.host = _CorrectionHost(str(self.path))
+        self.host.answer = True
+        self.host.characters["rui"] = {
+            "name": "Rui", "description": "voz masculina",
+        }
+        self.host.segments = [
+            {"type": "dialogue", "text": "— Uma bica, por favor.",
+             "character_id": "ana"},
+            {"type": "dialogue_tag", "text": "— pediu o Rui.",
+             "character_id": "narrator"},
+            {"type": "dialogue", "text": "— Não sei nada.",
+             "character_id": "narrator"},
+        ]
+
+    def tearDown(self):
+        self._history_patch.stop()
+        self.tmp.cleanup()
+
+    def test_proposta_firme_e_aplicada_e_o_resto_tem_prioridade(self):
+        calls = {}
+
+        def fake(segments, characters, url, model, **kwargs):
+            calls.update(kwargs)
+            return json.loads(json.dumps(segments)), {}, []
+
+        with mock.patch("core.analysis_reviser.revise_analysis", fake):
+            self.host._run_speaker_corrections(str(self.path))
+
+        data = json.loads(self.path.read_text(encoding="utf-8"))
+        self.assertEqual(data["segments"][0]["character_id"], "rui")
+        self.assertEqual(data["segments"][2]["character_id"], "narrator")
+        self.assertEqual(calls["priority_indices"], [2])
+        logs = "\n".join(self.host.logs)
+        self.assertIn("🎯 Auditoria:", logs)
+        self.assertIn("falante: ana → rui", logs)
+        self.assertIn("auditoria; indicação nomeia outro falante", logs)
+        self.assertIn("1 fala(s) corrigida(s)", logs)
+
+    def test_enfase_no_narrador_passa_a_narracao_sem_ir_ao_modelo(self):
+        self.host.segments = [
+            {"type": "narration", "text": "Chamavam-lhe o",
+             "character_id": "narrator"},
+            {"type": "dialogue", "text": "rei do bairro",
+             "character_id": "narrator"},
+            {"type": "narration", "text": "e ele gostava.",
+             "character_id": "narrator"},
+        ]
+        self.host.raw_text = "Chamavam-lhe o «rei do bairro» e ele gostava."
+        calls = {}
+
+        def fake(segments, characters, url, model, **kwargs):
+            calls.update(kwargs)
+            return json.loads(json.dumps(segments)), {}, []
+
+        with mock.patch("core.analysis_reviser.revise_analysis", fake):
+            self.host._run_speaker_corrections(str(self.path))
+
+        data = json.loads(self.path.read_text(encoding="utf-8"))
+        self.assertEqual(data["segments"][1]["type"], "narration")
+        self.assertEqual(data["segments"][1]["character_id"], "narrator")
+        self.assertEqual(calls["exclude_indices"], [1])
+        self.assertEqual(calls["priority_indices"], [])
+        logs = "\n".join(self.host.logs)
+        self.assertIn("Correções propostas: 1", logs)
+        self.assertIn("→ narration (deixa de ser fala)", logs)
+        self.assertIn("1 fala(s) corrigida(s)", logs)
+
+    def test_gender_clash_fora_do_narrador_com_proposta_unica(self):
+        # Única feminina do elenco é a Ana; «disse ela» na fala do Bruno.
+        self.host.segments = [
+            {"type": "dialogue", "text": "— Já vou.",
+             "character_id": "bruno"},
+            {"type": "dialogue_tag", "text": "— disse ela.",
+             "character_id": "narrator"},
+        ]
+        calls = {}
+
+        def fake(segments, characters, url, model, **kwargs):
+            calls.update(kwargs)
+            return json.loads(json.dumps(segments)), {}, []
+
+        with mock.patch("core.analysis_reviser.revise_analysis", fake):
+            self.host._run_speaker_corrections(str(self.path))
+
+        data = json.loads(self.path.read_text(encoding="utf-8"))
+        self.assertEqual(data["segments"][0]["character_id"], "ana")
+        self.assertEqual(calls["priority_indices"], [])
+        self.assertIn("Bruno → Ana", "\n".join(self.host.logs))
+
+    def test_botao_arranca_so_com_proposta_da_auditoria(self):
+        # Sem falas no narrador, mas com uma indicação que nomeia o Rui.
+        self.host.segments = self.host.segments[:2]
+        self.host.segments[0]["character_id"] = "ana"
+        calls = {}
+
+        def fake(segments, characters, url, model, **kwargs):
+            calls.update(kwargs)
+            return json.loads(json.dumps(segments)), {}, []
+
+        with mock.patch("core.analysis_reviser.revise_analysis", fake):
+            self.host.correct_speaker_attribution()
+            deadline = time.time() + 5.0
+            while self.host._correction_active and time.time() < deadline:
+                time.sleep(0.01)
+
+        self.assertFalse(self.host._correction_active)
+        data = json.loads(self.path.read_text(encoding="utf-8"))
+        self.assertEqual(data["segments"][0]["character_id"], "rui")
+        self.assertEqual(calls["priority_indices"], [])
+        self.assertNotIn("Não há falas no narrador", "\n".join(self.host.logs))
+
+
 class TestNarratorCandidateFilter(unittest.TestCase):
     def test_ui_and_cli_accept_unpunctuated_dialogue(self):
         segments = [
@@ -479,6 +602,113 @@ class TestCliCorrection(unittest.TestCase):
     def test_missing_analysis_returns_error(self):
         code = audit_cli_main([str(self.root / "nao_existe.json"), "--corrigir"])
         self.assertEqual(code, 2)
+
+    def test_proposta_firme_da_auditoria_aplicada_no_cli(self):
+        data = json.loads(self.path.read_text(encoding="utf-8"))
+        data["segments"] = [
+            {"type": "dialogue", "text": "— Uma bica, por favor.",
+             "character_id": "ana"},
+            {"type": "dialogue_tag", "text": "— pediu o Rui.",
+             "character_id": "narrator"},
+        ]
+        data["characters"]["rui"] = {
+            "name": "Rui", "description": "voz masculina",
+        }
+        self.path.write_text(
+            json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8",
+        )
+
+        code = self._run("--corrigir", "--sem-confirmar")
+
+        data = json.loads(self.path.read_text(encoding="utf-8"))
+        self.assertEqual(code, 0)
+        self.assertEqual(data["segments"][0]["character_id"], "rui")
+        self.assertEqual(self.models, [])  # o modelo não foi preciso
+
+
+
+class TestPriorityInRevision(unittest.TestCase):
+    def test_prioridade_entra_antes_da_amostra(self):
+        segments = [
+            {"type": "dialogue", "text": f"Fala {i}.", "character_id": "narrator"}
+            for i in range(6)
+        ]
+        captured = []
+
+        def fake_prompt(items, names, hints=None):
+            captured.extend(text for _local, text in items)
+            return "prompt"
+
+        def fake_batch(prompt, url, model, n_items=1, **kwargs):
+            return {}
+
+        with mock.patch(
+            "core.analysis_reviser.build_speaker_prompt_batch", fake_prompt
+        ), mock.patch(
+            "core.analysis_reviser.get_ollama_response_batch", fake_batch
+        ), mock.patch(
+            "core.analysis_reviser.get_ollama_response", lambda *a, **k: ""
+        ):
+            revise_analysis(
+                segments,
+                json.loads(json.dumps(CHARACTERS)),
+                "http://127.0.0.1:11434",
+                "modelo-teste",
+                max_segments=3,
+                only_narrator=True,
+                priority_indices=[5],
+                log_fn=lambda *_a, **_k: None,
+            )
+
+        self.assertEqual(len(captured), 3)
+        self.assertIn("Fala 5.", captured)
+
+    def test_pista_da_auditoria_entra_no_prompt(self):
+        prompt = analysis_reviser.build_speaker_prompt_batch(
+            [(0, "Uma bica, por favor.")], ["Ana", "Rui"],
+            hints={0: "«pediu o Rui.» indica rui"},
+        )
+        self.assertIn("pista da auditoria: «pediu o Rui.» indica rui", prompt)
+
+    def test_sem_pista_o_formato_nao_muda(self):
+        prompt = analysis_reviser.build_speaker_prompt_batch(
+            [(0, "Uma bica, por favor.")], ["Ana", "Rui"],
+        )
+        self.assertIn('0. "Uma bica, por favor."', prompt)
+        self.assertNotIn("pista da auditoria", prompt)
+
+    def test_pista_chega_ao_prompt_do_lote(self):
+        segments = [
+            {"type": "dialogue", "text": "Fala única.",
+             "character_id": "narrator"},
+        ]
+        got = {}
+
+        def fake_prompt(items, names, hints=None):
+            got["hints"] = hints
+            return "prompt"
+
+        def fake_batch(prompt, url, model, n_items=1, **kwargs):
+            return {}
+
+        with mock.patch(
+            "core.analysis_reviser.build_speaker_prompt_batch", fake_prompt
+        ), mock.patch(
+            "core.analysis_reviser.get_ollama_response_batch", fake_batch
+        ), mock.patch(
+            "core.analysis_reviser.get_ollama_response", lambda *a, **k: ""
+        ):
+            revise_analysis(
+                segments,
+                json.loads(json.dumps(CHARACTERS)),
+                "http://127.0.0.1:11434",
+                "modelo-teste",
+                max_segments=10,
+                only_narrator=True,
+                audit_hints={0: "pista x"},
+                log_fn=lambda *_a, **_k: None,
+            )
+        self.assertEqual(got["hints"], {0: "pista x"})
 
 
 if __name__ == "__main__":

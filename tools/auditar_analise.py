@@ -39,7 +39,8 @@ from config.settings import (  # noqa: E402
     DEFAULT_OLLAMA_MODEL, GEMINI_MODEL_DEFAULT, OLLAMA_BASE_URL,
 )
 from core.analysis_audit import (  # noqa: E402
-    audit_analysis, latest_analysis_path, migrate_legacy_histories,
+    audit_analysis, collect_issues, correction_plan, latest_analysis_path,
+    migrate_legacy_histories,
 )
 from core.analysis_cache import load_analysis, update_analysis_segments  # noqa: E402
 from core.gemini_audit import (  # noqa: E402
@@ -186,17 +187,49 @@ def _corrigir_ollama(path: Path, args) -> int:
               file=sys.stderr)
         return 1
 
+    # Lista estruturada da auditoria: propostas firmes de falante aplicam-se
+    # já; as de tipo (ênfase/discurso indirecto) passam a narração e não vão
+    # ao modelo; os restantes segmentos apontados são revistos primeiro.
+    issues = collect_issues(segments, characters, data.get("aliases") or {})
+    plan = correction_plan(issues)
+    firm = {
+        idx: cid for idx, cid in plan["firm"].items()
+        if 0 <= idx < len(segments)
+        and cid != segments[idx].get("character_id")
+    }
+    retype = {
+        idx: new_type for idx, new_type in plan["retype"].items()
+        if 0 <= idx < len(segments)
+        and (segments[idx].get("type") != new_type
+             or segments[idx].get("character_id") != "narrator")
+    }
+    exclude = sorted(set(firm) | set(retype))
+    priority = [idx for idx in plan["priority"] if idx not in exclude]
+    hints = {idx: text for idx, text in plan["hints"].items()
+             if idx not in exclude}
     pending = len(_narrator_candidates(segments))
-    if not pending:
+    if not pending and not firm and not retype:
         print("\n✅ Não há falas no narrador para corrigir.")
         return 0
+    if issues:
+        print(
+            f"🎯 Auditoria: {len(issues)} problema(s); {len(firm)} proposta(s) "
+            f"firme(s), {len(retype)} para narração e "
+            f"{len(priority)} segmento(s) prioritário(s)."
+        )
 
     model = args.modelo or str(data.get("ollama_model") or DEFAULT_OLLAMA_MODEL)
     limit = max(1, int(args.max_segmentos))
-    print(
-        f"\n🛠️ A rever {min(limit, pending)} de {pending} fala(s) no narrador "
-        f"com {model}…"
-    )
+    if pending:
+        print(
+            f"\n🛠️ A rever {min(limit, pending)} de {pending} fala(s) no narrador "
+            f"com {model}…"
+        )
+    else:
+        print(
+            "\n🛠️ A aplicar propostas da auditoria "
+            "(sem falas no narrador para rever)…"
+        )
 
     # Import tardio: os testes e a CLI conseguem substituir a função no módulo
     # de origem, tal como a GUI faz.
@@ -212,20 +245,47 @@ def _corrigir_ollama(path: Path, args) -> int:
             max_segments=limit,
             only_narrator=True,
             log_fn=print,
+            priority_indices=priority,
+            audit_hints=hints,
+            exclude_indices=exclude,
         )
     except Exception as exc:
         print(f"ERRO na revisão com o Ollama: {exc}", file=sys.stderr)
         return 1
 
-    if not corrections:
+    combined = dict(corrections)
+    for idx, cid in firm.items():
+        if 0 <= idx < len(revised) and cid != revised[idx].get("character_id"):
+            combined[idx] = cid
+    for idx, cid in combined.items():
+        if 0 <= idx < len(revised):
+            revised[idx]["character_id"] = cid
+    applied_retype: dict[int, str] = {}
+    for idx, new_type in retype.items():
+        if 0 <= idx < len(revised):
+            revised[idx]["type"] = new_type
+            revised[idx]["character_id"] = "narrator"
+            combined.pop(idx, None)
+            applied_retype[idx] = new_type
+    corrections = combined
+    total_changes = len(corrections) + len(applied_retype)
+
+    if not corrections and not applied_retype:
         print("\n✅ O modelo não propôs alterações às falas no narrador.")
         return 0
 
-    print("\n" + _preview(
-        corrections, segments, characters, limit=max(1, int(args.top)),
-    ))
+    if corrections:
+        print("\n" + _preview(
+            corrections, segments, characters, limit=max(1, int(args.top)),
+        ))
+    for idx, new_type in applied_retype.items():
+        seg = revised[idx] if 0 <= idx < len(revised) else {}
+        text = " ".join(str(seg.get("text") or "").split())
+        if len(text) > 90:
+            text = text[:89] + "…"
+        print(f"  • [{idx}] → {new_type} (deixa de ser fala): «{text}»")
     if not args.sem_confirmar:
-        confirmed = _confirm(len(corrections), path)
+        confirmed = _confirm(total_changes, path)
         if confirmed is None:
             return 2
         if not confirmed:
@@ -234,7 +294,7 @@ def _corrigir_ollama(path: Path, args) -> int:
 
     book_hash = update_analysis_segments(
         str(path), revised, characters,
-        note=f"correção assistida CLI ({len(corrections)} falas)",
+        note=f"correção assistida CLI ({total_changes} falas)",
     )
     if book_hash is None:
         print("ERRO: não foi possível gravar a análise; nada foi alterado.",
@@ -242,7 +302,7 @@ def _corrigir_ollama(path: Path, args) -> int:
         return 1
 
     remaining = len(_narrator_candidates(revised))
-    print(f"\n✅ {len(corrections)} fala(s) corrigida(s) e guardada(s) em {path.name}.")
+    print(f"\n✅ {total_changes} fala(s) corrigida(s) e guardada(s) em {path.name}.")
     print(f"   Backup: {path.with_suffix('.json.bak').name}")
 
     # Regista a passagem no histórico, tal como a GUI faz, para a próxima
@@ -345,12 +405,26 @@ def _corrigir_gemini(path: Path, args) -> int:
         f"\n🛠️ A rever {min(limit, total)} de {total} fala(s) com {rotulo} "
         f"({model}, {scope_label})…"
     )
+    # Lista estruturada da auditoria: os segmentos apontados entram primeiro;
+    # as propostas de tipo (ênfase/discurso indirecto) não vão ao modelo.
+    issue_plan = correction_plan(collect_issues(segments, characters, aliases))
+    type_changes = {
+        idx: new_type for idx, new_type in issue_plan["retype"].items()
+        if 0 <= idx < len(segments)
+        and (segments[idx].get("type") != new_type
+             or segments[idx].get("character_id") != "narrator")
+    }
+    priority_indexes = [
+        idx for idx in issue_plan["priority"] if idx not in type_changes
+    ]
     extra = {"ask_fn": ask, "engine": audit_engine} if ask is not None else {}
     try:
         res = audit_with_gemini(
             segments, characters, aliases, scope=scope,
             api_key=cfg.get("api_key") or None, model=model,
             max_segmentos=limit,
+            priority_indexes=priority_indexes,
+            exclude_indexes=sorted(type_changes),
             **extra,
         )
     except GeminiError as exc:
@@ -366,25 +440,42 @@ def _corrigir_gemini(path: Path, args) -> int:
     if res.errors and not res.calls_ok:
         print(f"ERRO: {motor_frase} não respondeu; nada foi alterado.", file=sys.stderr)
         return 1
-    if not res.corrections:
+    if not res.corrections and not type_changes:
         print(f"\n✅ {motor_frase.capitalize()} não propôs alterações às falas.")
         return 0
 
-    print("\n" + format_gemini_preview(
-        res, characters, limit=max(1, int(args.top)),
-    ))
+    if res.corrections:
+        print("\n" + format_gemini_preview(
+            res, characters, limit=max(1, int(args.top)),
+        ))
+    for idx, new_type in type_changes.items():
+        seg = segments[idx] if 0 <= idx < len(segments) else {}
+        text = " ".join(str(seg.get("text") or "").split())
+        if len(text) > 90:
+            text = text[:89] + "…"
+        print(f"  • [{idx}] → {new_type} (deixa de ser fala): «{text}»")
+    total_changes = len(res.corrections) + len(type_changes)
     if not args.sem_confirmar:
-        confirmed = _confirm(len(res.corrections), path)
+        confirmed = _confirm(total_changes, path)
         if confirmed is None:
             return 2
         if not confirmed:
             print("↩️ Correções descartadas; a análise ficou intacta.")
             return 0
 
+    segments_for_apply = [dict(s) if isinstance(s, dict) else s for s in segments]
+    for idx, new_type in type_changes.items():
+        if 0 <= idx < len(segments_for_apply):
+            segments_for_apply[idx]["type"] = new_type
+            segments_for_apply[idx]["character_id"] = "narrator"
+    gemini_corrections = {
+        idx: cid for idx, cid in res.corrections.items()
+        if idx not in type_changes
+    }
     revised, book_hash, summary = apply_gemini_corrections(
-        str(path), segments, characters, res.corrections,
+        str(path), segments_for_apply, characters, gemini_corrections,
         aliases=aliases,
-        note=f"correção assistida {rotulo} CLI ({len(res.corrections)} falas)",
+        note=f"correção assistida {rotulo} CLI ({total_changes} falas)",
         book_file=str(data.get("book_file") or ""),
         history_model=f"{model} (correção {rotulo} CLI)",
     )
@@ -394,7 +485,7 @@ def _corrigir_gemini(path: Path, args) -> int:
         return 1
 
     remaining = len(candidate_indexes(revised, characters, scope, 10 ** 9))
-    print(f"\n✅ {len(res.corrections)} fala(s) corrigida(s) e guardada(s) em {path.name}.")
+    print(f"\n✅ {total_changes} fala(s) corrigida(s) e guardada(s) em {path.name}.")
     print(f"   Backup: {path.with_suffix('.json.bak').name}")
     if summary:
         print(summary)

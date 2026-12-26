@@ -581,6 +581,12 @@ def sanitize_segments_with_indices(
                 "pace": pace,
                 "pause_ms": 0,
             }
+            # Texto reposto por um bloco que falhou na análise: a marca de
+            # revisão tem de sobreviver à sanitização para chegar ao JSON.
+            if item.get("needs_review"):
+                seg["needs_review"] = True
+                if item.get("review_reason"):
+                    seg["review_reason"] = str(item["review_reason"])
             if item.get("pause_manual"):
                 try:
                     seg["pause_ms"] = max(0, min(15000, int(item.get("pause_ms", 0) or 0)))

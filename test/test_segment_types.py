@@ -128,5 +128,39 @@ class TestSegmentTypePreserved(unittest.TestCase):
         self.assertEqual(segs[0]["pause_ms"], 350)
 
 
+
+class TestEnfaseEDedupe(unittest.TestCase):
+    def setUp(self):
+        self.app = _app()
+
+    def test_aspas_de_enfase_ficam_narracao(self):
+        segs = self.app._smart_segment_splitter([
+            {"text": "Chamavam-lhe o «rei do bairro» e ele gostava.",
+             "character_id": "narrator", "emotion": "neutral",
+             "type": "narration", "pace": 1.0, "pause_ms": 0},
+        ])
+        self.assertTrue(all(s.get("type") == "narration" for s in segs), segs)
+        self.assertIn("rei do bairro", " ".join(s["text"] for s in segs))
+
+    def test_dedupe_mantem_quebras_e_repeticoes_curtas(self):
+        from ui.app import _remover_duplicados_consecutivos
+        longo = ("Esta é uma frase comprida que o modelo emitiu "
+                 "duas vezes seguidas.")
+        segments = [
+            {"text": "", "character_id": "narrator", "is_chapter_break": True},
+            {"text": "— Não.", "character_id": "ana", "type": "dialogue"},
+            {"text": "— Não.", "character_id": "ana", "type": "dialogue"},
+            {"text": longo, "character_id": "narrator", "type": "narration"},
+            {"text": longo, "character_id": "narrator", "type": "narration"},
+            {"text": "", "character_id": "narrator", "is_scene_break": True},
+        ]
+        unique, removed = _remover_duplicados_consecutivos(segments)
+        self.assertEqual(removed, 1)
+        self.assertEqual(len(unique), 5)
+        self.assertTrue(unique[0].get("is_chapter_break"))
+        self.assertEqual([s["text"] for s in unique].count("— Não."), 2)
+        self.assertTrue(unique[-1].get("is_scene_break"))
+
+
 if __name__ == "__main__":
     unittest.main()

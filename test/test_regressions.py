@@ -759,6 +759,7 @@ class _MotorLotes:
     engine_id = "qwen3"
     cache_tag = "qwen3"
     supports_voice_design = True
+    supports_batch = True
     accepts_legacy_cache = False
     batch_max_segments = 2
     batch_max_chars = 4000
@@ -938,6 +939,17 @@ class TestGeracaoEmLotesUI(unittest.TestCase):
                 mock.patch("tts.vram_manager.log_vram"):
             asyncio.run(host._generate_audiobook())
 
+    def test_motor_sem_supports_batch_nao_usa_lotes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            host, motor = self._prepare(tmp)
+            motor.supports_batch = False
+            self._run(host)
+            self.assertEqual(motor.lotes, [])
+            self.assertEqual(motor.individuais, 4)
+            total, n_cached, failed, seq, entries = host.captured[0]
+            self.assertEqual((total, n_cached, failed), (4, 0, []))
+            self.assertEqual(len(seq), 4)
+
     def test_excecao_no_lote_cai_para_individual(self):
         with tempfile.TemporaryDirectory() as tmp:
             host, motor = self._prepare(tmp)
@@ -985,6 +997,19 @@ class TestGeracaoEmLotesUI(unittest.TestCase):
             self.assertTrue(motor.segment_cache_path(2).is_file())
             self.assertFalse(motor.segment_cache_path(1).is_file())
             self.assertFalse(motor.segment_cache_path(3).is_file())
+
+
+class TestSupportsBatchDosMotores(unittest.TestCase):
+    def test_so_o_qwen3_usa_lotes(self):
+        from tts.clone_base import CloneEngine
+        from tts.engine import TTSEngine
+        from tts.kokoro_engine import KokoroEngine
+        from tts.voxcpm_engine import VoxCPMEngine
+        from tts.xtts_engine import XTTSEngine
+
+        self.assertTrue(TTSEngine.supports_batch)
+        for classe in (CloneEngine, XTTSEngine, VoxCPMEngine, KokoroEngine):
+            self.assertFalse(classe.supports_batch, classe.__name__)
 
 
 if __name__ == "__main__":

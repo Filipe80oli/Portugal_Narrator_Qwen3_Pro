@@ -28,6 +28,8 @@ class KokoroEngine(TTSEngine):
     cache_tag = "kokoro"
     supports_voice_design = False
     accepts_legacy_cache = False
+    # A voz vem do catálogo fixo do Kokoro, não dos itens do lote.
+    supports_batch = False
 
     def __init__(self, temp_dir: Path, log_fn=None, python_exe: str | None = None):
         super().__init__(temp_dir=temp_dir, log_fn=log_fn)

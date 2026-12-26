@@ -299,6 +299,17 @@ class TestGeminiAudit(unittest.TestCase):
         self.assertEqual(candidate_indexes(SEGMENTS, CHARACTERS, "narrador"), [1, 5])
         self.assertEqual(candidate_indexes(SEGMENTS, CHARACTERS, "todos"), [1, 3, 5, 6])
         self.assertEqual(len(candidate_indexes(SEGMENTS, CHARACTERS, "todos", 2)), 2)
+        # Prioridade da auditoria: o segmento indicado entra sempre, e a
+        # ordem final continua a ser a do livro.
+        prior = candidate_indexes(SEGMENTS, CHARACTERS, "todos", 2, priority=[6])
+        self.assertEqual(len(prior), 2)
+        self.assertIn(6, prior)
+        self.assertEqual(prior, sorted(prior))
+        nenhum = candidate_indexes(SEGMENTS, CHARACTERS, "todos", 2, priority=[99])
+        self.assertEqual(len(nenhum), 2)
+        sem_um = candidate_indexes(SEGMENTS, CHARACTERS, "todos", 100, exclude=[1])
+        self.assertEqual(len(sem_um), 3)
+        self.assertNotIn(1, sem_um)
 
     def test_prompt_has_checklist_cast_window_and_marks(self):
         prompts = []
@@ -846,6 +857,8 @@ class TestGeminiController(unittest.TestCase):
         self.assertTrue(host.dialogs)
         self.assertEqual(host.rendered, 1)
         self.assertEqual(called.call_args.kwargs["scope"], "todos")
+        # Falas no narrador (1 e 5) indicadas pela auditoria para rever primeiro.
+        self.assertEqual(called.call_args.kwargs["priority_indexes"], [1, 5])
         runs = analysis_audit.load_audit_history(
             data["book_file"], str(self.path), data["book_hash"],
         )
@@ -961,6 +974,34 @@ class TestGeminiController(unittest.TestCase):
         )
         self.assertEqual(runs[-1]["model"], "modelo-teste (correção)")
 
+
+    def test_gemini_nao_reve_enfase_e_passa_a_narracao(self):
+        segments = [
+            {"type": "narration", "text": "Chamavam-lhe o",
+             "character_id": "narrator"},
+            {"type": "dialogue", "text": "rei do bairro",
+             "character_id": "narrator"},
+            {"type": "narration", "text": "e ele gostava.",
+             "character_id": "narrator"},
+        ]
+        self.path = _write_analysis(self.root, segments=segments)
+        host = self._host()
+        host.raw_text = "Chamavam-lhe o «rei do bairro» e ele gostava."
+        res = _result(corrections={}, scope="todos", candidates=0)
+        with mock.patch(
+            "core.gemini_audit.audit_with_gemini", return_value=res
+        ) as called:
+            host._run_speaker_corrections(str(self.path))
+
+        data = json.loads(self.path.read_text(encoding="utf-8"))
+        self.assertEqual(data["segments"][1]["type"], "narration")
+        self.assertEqual(data["segments"][1]["character_id"], "narrator")
+        self.assertEqual(called.call_args.kwargs["exclude_indexes"], [1])
+        self.assertEqual(called.call_args.kwargs["priority_indexes"], [])
+        logs = "\n".join(host.logs)
+        self.assertIn("Correções propostas: 1", logs)
+        self.assertIn("→ narration (deixa de ser fala)", logs)
+        self.assertIn("1 fala(s) corrigida(s)", logs)
 
     def test_hint_when_key_exists_but_checklist_is_off(self):
         host = _GeminiHost(str(self.path), {

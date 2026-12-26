@@ -3,6 +3,7 @@
 
 import asyncio
 import json
+import os
 import tempfile
 import types
 import unittest
@@ -352,7 +353,7 @@ class TestExportComFalhas(unittest.TestCase):
             def ui_show_warning(self, title, message):
                 warnings.append(f"{title}: {message}")
 
-            def ui_ask_yes_no(self, title, message):
+            def ui_confirm_export_incomplete(self, title, message):
                 messages.append(f"ASK {title}: {message}")
                 return confirm
 
@@ -416,6 +417,57 @@ class TestExportComFalhas(unittest.TestCase):
             self.assertEqual(len(warnings), 1)
             self.assertIn("1 segmento(s) em falta", warnings[0])
             self.assertFalse(any("Sucesso" in m for m in messages))
+
+
+try:
+    from PyQt6.QtWidgets import QMessageBox as _QMessageBox
+except ImportError:  # pragma: no cover - ambiente sem GUI
+    _QMessageBox = None
+
+
+class TestConfirmacaoExportacaoIncompleta(unittest.TestCase):
+    def test_tk_usa_nao_por_omissao(self):
+        from inspect import getsource
+        fonte = getsource(appmod.AudiobookApp.ui_confirm_export_incomplete)
+        self.assertIn("done.wait()", fonte)
+        self.assertNotIn("wait(300)", fonte)
+        app = appmod.AudiobookApp.__new__(appmod.AudiobookApp)
+        with mock.patch.object(appmod.messagebox, "askyesno",
+                               return_value=False) as ask:
+            self.assertFalse(app.ui_confirm_export_incomplete(
+                "Falhas na geração", "Exportar mesmo assim?"))
+        ask.assert_called_once()
+        self.assertEqual(ask.call_args.kwargs.get("default"),
+                         appmod.messagebox.NO)
+
+
+@unittest.skipIf(_QMessageBox is None, "PyQt6 não instalado")
+class TestConfirmacaoExportacaoIncompletaQt(unittest.TestCase):
+    def test_qt_usa_nao_por_omissao(self):
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        from PyQt6.QtWidgets import QApplication
+        from ui.qt_app import QtAudiobookWindow
+
+        from inspect import getsource
+        fonte = getsource(QtAudiobookWindow.ui_confirm_export_incomplete)
+        self.assertIn("done.wait()", fonte)
+        self.assertNotIn("wait(300)", fonte)
+        app = QApplication.instance() or QApplication([])
+        self.assertIsNotNone(app)
+        with mock.patch.object(QtAudiobookWindow, "_post_init",
+                               lambda _self: None):
+            win = QtAudiobookWindow()
+        try:
+            with mock.patch("ui.qt_app.QMessageBox.question",
+                            return_value=_QMessageBox.StandardButton.No) as q:
+                self.assertFalse(win.ui_confirm_export_incomplete(
+                    "Falhas na geração", "Exportar mesmo assim?"))
+            q.assert_called_once()
+            self.assertEqual(q.call_args.args[4],
+                             _QMessageBox.StandardButton.No)
+        finally:
+            win.close()
+            app.processEvents()
 
 
 if __name__ == "__main__":

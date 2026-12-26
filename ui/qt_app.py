@@ -1789,6 +1789,34 @@ class QtAudiobookWindow(QMainWindow, AudiobookController):
             done.wait(300)
         return result["value"]
 
+    def ui_confirm_export_incomplete(self, title, message):
+        """Pergunta de exportação com falhas: "Não" por omissão, sem limite.
+
+        Exportar um livro incompleto tem de ser uma escolha explícita: um
+        Enter no diálogo não pode confirmar e a pergunta não expira.
+        """
+        def ask():
+            return QMessageBox.question(
+                self, title, message,
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No,
+            ) == QMessageBox.StandardButton.Yes
+
+        if threading.current_thread() is threading.main_thread():
+            return ask()
+        result = {"value": False}
+        done = threading.Event()
+
+        def scheduled():
+            try:
+                result["value"] = ask()
+            finally:
+                done.set()
+
+        self.ui_after(0, scheduled)
+        done.wait()
+        return result["value"]
+
     def ui_show_warning(self, title, message):
         self._on_ui_thread(lambda: QMessageBox.warning(self, title, message))
 

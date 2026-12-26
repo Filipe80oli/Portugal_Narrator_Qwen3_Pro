@@ -118,6 +118,10 @@ class TTSEngine:
     engine_id = "qwen3"
     cache_tag = "qwen3"
     supports_voice_design = True
+    # Geração em lotes por personagem (ver clone_batch_with_emotion /
+    # generate_design_batch). Motores que escolhem a voz dentro do próprio
+    # motor (XTTS, VoxCPM2, Kokoro) põem isto a False.
+    supports_batch = True
     # WAVs antigos sem sidecar vieram do Qwen (o único motor que existia).
     # Motores novos desativam isto: ver is_segment_cached().
     accepts_legacy_cache = True

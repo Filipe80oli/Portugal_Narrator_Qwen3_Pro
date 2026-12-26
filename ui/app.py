@@ -192,6 +192,32 @@ def _truncate_at_sentence_boundary(text: str, max_chars: int) -> str:
     return window
 
 
+def _segmentos_revisao_bloco(texto: str, numero: int) -> list[dict]:
+    """Segmentos de recurso para um bloco que falhou na análise.
+
+    O texto original do bloco fica em narração, dividido em pedaços naturais
+    (até 800 caracteres) e marcado com `needs_review`, para o utilizador
+    rever. Assim um bloco teimoso não perde texto nem impede o livro.
+    """
+    from core.ollama_analyzer import split_into_blocks
+
+    partes = [p.strip() for p in
+              split_into_blocks(str(texto or ""), max_chars=800) if p.strip()]
+    if not partes and str(texto or "").strip():
+        partes = [str(texto).strip()]
+    motivo = f"Bloco {numero} falhou na análise; texto original em narração."
+    return [{
+        "text": parte,
+        "character_id": "narrator",
+        "emotion": "neutral",
+        "type": "narration",
+        "pace": 1.0,
+        "pause_ms": 0,
+        "needs_review": True,
+        "review_reason": motivo,
+    } for parte in partes]
+
+
 # Descrições dos modos para a UI
 MODE_DESCRIPTIONS = {
     "narrator": (
@@ -207,6 +233,32 @@ MODE_DESCRIPTIONS = {
         "O Ollama deteta os sons descritos no texto e adiciona-os no momento exato."
     ),
 }
+
+
+def _remover_duplicados_consecutivos(segments: list) -> tuple[list, int]:
+    """Remove só o mesmo segmento repetido logo a seguir (artefacto do modelo).
+
+    Mantém sempre as quebras de capítulo/cena (texto vazio) e as falas curtas
+    repetidas de propósito («— Não.» / «— Não.»); só remove duplicados
+    consecutivos longos (≥ 40 caracteres).
+    """
+    unique = []
+    removed = 0
+    for seg in segments or []:
+        if not isinstance(seg, dict):
+            continue
+        text = str(seg.get("text") or "").strip()
+        if not text or seg.get("is_chapter_break") or seg.get("is_scene_break"):
+            unique.append(seg)
+            continue
+        prev = unique[-1] if unique else None
+        prev_text = (str(prev.get("text") or "").strip()
+                     if isinstance(prev, dict) else "")
+        if prev_text == text and len(text) >= 40:
+            removed += 1
+            continue
+        unique.append(seg)
+    return unique, removed
 
 
 class AudiobookController:
@@ -540,6 +592,14 @@ class AudiobookController:
         return list(self.sound_events)
 
     def ui_ask_yes_no(self, title: str, message: str) -> bool:
+        raise NotImplementedError
+
+    def ui_confirm_export_incomplete(self, title: str, message: str) -> bool:
+        """Confirma exportar um M4B com segmentos em falta.
+
+        A resposta por omissão é "Não" e a pergunta não expira: exportar um
+        livro incompleto tem de ser uma escolha explícita.
+        """
         raise NotImplementedError
 
     def ui_show_chapters(self, chapters: list, exact: bool):
@@ -1127,6 +1187,31 @@ class AudiobookController:
         characters = data.get("characters") if isinstance(data.get("characters"), dict) else {}
         aliases = data.get("aliases") if isinstance(data.get("aliases"), dict) else {}
         scope = "todos" if cfg.get("all_speakers") else "narrador"
+        # Lista estruturada da auditoria: os segmentos que ela aponta entram
+        # primeiro na revisão com IA, mesmo quando o limite é atingido.
+        from core.analysis_audit import correction_plan
+
+        audit_issues = self._collect_audit_issues(
+            segments=segments, characters=characters, aliases=aliases,
+            book_file=str(data.get("book_file") or ""),
+        )
+        plan = correction_plan(audit_issues)
+        type_changes = {
+            idx: new_type for idx, new_type in plan["retype"].items()
+            if 0 <= idx < len(segments)
+            and (segments[idx].get("type") != new_type
+                 or segments[idx].get("character_id") != "narrator")
+        }
+        exclude_indexes = sorted(type_changes)
+        priority_indexes = [
+            idx for idx in plan["priority"] if idx not in type_changes
+        ]
+        if audit_issues:
+            self.log(
+                f"🎯 Auditoria: {len(audit_issues)} problema(s); "
+                f"{len(priority_indexes)} segmento(s) indicados para rever "
+                "primeiro."
+            )
         total = len(candidate_indexes(segments, characters, scope, 10 ** 9))
         if not total:
             self.log("✅ Não há falas para corrigir no âmbito escolhido.")
@@ -1146,6 +1231,8 @@ class AudiobookController:
                 max_segmentos=_CORRECTION_MAX_SEGMENTS,
                 user_settings=settings,
                 log_fn=self.log,
+                priority_indexes=priority_indexes,
+                exclude_indexes=exclude_indexes,
             )
         except GeminiError as exc:
             self.log(f"❌ Auditoria IA não disponível: {exc}")
@@ -1164,7 +1251,7 @@ class AudiobookController:
             self.set_progress(0.0, "")
             self._finish_correction()
             return
-        if not res.corrections:
+        if not res.corrections and not type_changes:
             self.log(format_gemini_result(res, characters=characters))
             self.log("✅ A IA não propôs alterações às falas.")
             self.set_progress(1.0, "Nenhuma correção necessária.")
@@ -1172,21 +1259,34 @@ class AudiobookController:
             return
 
         self.log(format_gemini_result(res, characters=characters))
+        total_changes = len(res.corrections) + len(type_changes)
         self.log(self._format_correction_preview(
             res.corrections, details=res.details,
             segments=segments, characters=characters,
+            type_changes=type_changes or None,
         ))
         self.set_progress(0.9, "À espera de confirmação…")
-        if not self._confirm_corrections(len(res.corrections)):
+        if not self._confirm_corrections(total_changes):
             self.log("↩️ Correções descartadas; a análise ficou intacta.")
             self.set_progress(1.0, "Correção cancelada.")
             self._finish_correction()
             return
 
+        segments_for_apply = [
+            dict(s) if isinstance(s, dict) else s for s in segments
+        ]
+        for idx, new_type in type_changes.items():
+            if 0 <= idx < len(segments_for_apply):
+                segments_for_apply[idx]["type"] = new_type
+                segments_for_apply[idx]["character_id"] = "narrator"
+        gemini_corrections = {
+            idx: cid for idx, cid in res.corrections.items()
+            if idx not in type_changes
+        }
         revised, book_hash, summary = apply_gemini_corrections(
-            analysis_path, segments, characters, res.corrections,
+            analysis_path, segments_for_apply, characters, gemini_corrections,
             aliases=aliases,
-            note=f"correção assistida IA ({len(res.corrections)} falas)",
+            note=f"correção assistida IA ({total_changes} falas)",
             book_file=data.get("book_file") or getattr(self, "file_path", ""),
             history_model=f"{res.model or motor} (correção IA)",
         )
@@ -1199,7 +1299,7 @@ class AudiobookController:
         self.segments = revised
         self.ui_after(0, self._display_characters)
         self.log(
-            f"✅ {len(res.corrections)} fala(s) corrigida(s) e guardada(s). "
+            f"✅ {total_changes} fala(s) corrigida(s) e guardada(s). "
             "Backup: .json.bak."
         )
         if summary:
@@ -1272,6 +1372,39 @@ class AudiobookController:
     # ═══════════════════════════════════════════════════════════════════════
     # CORREÇÃO ASSISTIDA DE FALAS NO NARRADOR
     # ═══════════════════════════════════════════════════════════════════════
+    def _collect_audit_issues(self, *, with_book: bool = True,
+                              segments=None, characters=None, aliases=None,
+                              book_file: str | None = None) -> list[dict]:
+        """Lista estruturada da auditoria: número, problema e correção proposta.
+
+        É a mesma lista de `core.analysis_audit.collect_issues` (a que o
+        relatório mostra no «Plano de correção»). `with_book=True` relê o
+        livro para apanhar aspas de ênfase, discurso indirecto e texto em
+        falta; `with_book=False` só olha para os segmentos (rápido, para a
+        thread da GUI).
+        """
+        try:
+            from core.analysis_audit import _load_book_text, collect_issues
+
+            if characters is None:
+                characters = getattr(self, "characters", {}) or {}
+            if segments is None:
+                segments = getattr(self, "segments", []) or []
+            if aliases is None:
+                aliases = getattr(self, "aliases", {}) or {}
+            book_text = None
+            if with_book:
+                book_text = str(getattr(self, "raw_text", "") or "")
+                if not book_text:
+                    path = book_file or str(getattr(self, "file_path", "") or "")
+                    book_text, _note = _load_book_text(path)
+            return collect_issues(
+                segments, characters, aliases, book_text=book_text or None,
+            )
+        except Exception as exc:
+            logger.warning("Auditoria para a correção falhou: %s", exc)
+            return []
+
     def _narrator_candidates(self) -> list[dict]:
         """Falas que continuam sem voz (mesmo critério do revisor).
 
@@ -1319,11 +1452,20 @@ class AudiobookController:
 
         settings = getattr(self, "user_settings", {}) or {}
         pending = len(self._narrator_candidates())
+        # Propostas firmes da auditoria (indicação que nomeia outro falante;
+        # «disse ela/ele» com um único candidato do género): o botão também
+        # arranca quando só há estas, mesmo sem falas no narrador. A leitura
+        # do livro fica para a thread de fundo.
+        from core.analysis_audit import correction_plan
+        quick_plan = correction_plan(
+            self._collect_audit_issues(with_book=False)
+        )
+        audit_proposals = len(quick_plan["firm"])
         gemini_all = (
             bool(settings.get("usar_gemini_auditoria"))
             and bool(settings.get("gemini_auditar_todas", True))
         )
-        if not pending and not gemini_all:
+        if not pending and not audit_proposals and not gemini_all:
             self.log("✅ Não há falas no narrador para corrigir.")
             return
         if not settings.get("usar_gemini_auditoria"):
@@ -1350,13 +1492,16 @@ class AudiobookController:
     def _format_correction_preview(self, corrections: dict,
                                    details: list | None = None,
                                    segments: list | None = None,
-                                   characters: dict | None = None) -> str:
+                                   characters: dict | None = None,
+                                   type_changes: dict | None = None) -> str:
         segments = self.segments if segments is None else segments
         characters = self.characters if characters is None else characters
+        type_changes = type_changes or {}
         by_id = {
             d.get("id"): d for d in (details or []) if isinstance(d, dict)
         }
-        lines = [f"🛠️ Correções propostas: {len(corrections)} (pré-visualização)"]
+        total = len(corrections) + len(type_changes)
+        lines = [f"🛠️ Correções propostas: {total} (pré-visualização)"]
         shown = 0
         for idx, new_id in corrections.items():
             if shown >= 12:
@@ -1386,6 +1531,26 @@ class AudiobookController:
             shown += 1
         if len(corrections) > shown:
             lines.append(f"   … e mais {len(corrections) - shown}")
+        type_shown = 0
+        for idx, new_type in type_changes.items():
+            if type_shown >= 12:
+                break
+            seg = segments[idx] if 0 <= idx < len(segments) else {}
+            text = " ".join(str(seg.get("text") or "").split())
+            if len(text) > 90:
+                text = text[:89] + "…"
+            detail = by_id.get(idx) or {}
+            extra = (
+                f" ({detail.get('confianca') or '?'}; "
+                f"{detail.get('motivo') or 'sem motivo'})"
+                if detail else ""
+            )
+            lines.append(
+                f"   • [{idx}] → {new_type} (deixa de ser fala): «{text}»{extra}"
+            )
+            type_shown += 1
+        if len(type_changes) > type_shown:
+            lines.append(f"   … e mais {len(type_changes) - type_shown}")
         return "\n".join(lines)
 
     def _confirm_corrections(self, count: int) -> bool:
@@ -1414,14 +1579,68 @@ class AudiobookController:
             self._run_gemini_corrections(analysis_path)
             return
 
+        from core.analysis_audit import correction_plan
         from core.analysis_reviser import revise_analysis
 
-        total = len(self._narrator_candidates())
-        limit = min(_CORRECTION_MAX_SEGMENTS, total)
-        self.log(
-            f"🛠️ A rever {limit} de {total} fala(s) no narrador com "
-            f"{self.model_name}… (pode demorar alguns minutos)"
+        # Lista estruturada da auditoria: as propostas firmes de falante
+        # (indicação que nomeia outro falante; «disse ela/ele» com um único
+        # candidato do género) aplicam-se como correção proposta; as de tipo
+        # (ênfase/discurso indirecto) passam a narração e não vão ao modelo;
+        # os restantes segmentos apontados são revistos primeiro, antes da
+        # amostra do livro.
+        issues = self._collect_audit_issues(with_book=True)
+        plan = correction_plan(issues)
+        firm = {
+            idx: cid for idx, cid in plan["firm"].items()
+            if 0 <= idx < len(self.segments)
+            and cid != self.segments[idx].get("character_id")
+        }
+        retype = {
+            idx: new_type for idx, new_type in plan["retype"].items()
+            if 0 <= idx < len(self.segments)
+            and (self.segments[idx].get("type") != new_type
+                 or self.segments[idx].get("character_id") != "narrator")
+        }
+        exclude = sorted(set(firm) | set(retype))
+
+        def _candidato_no_narrador(idx: int) -> bool:
+            if not (0 <= idx < len(self.segments)):
+                return False
+            seg = self.segments[idx]
+            return (
+                str(seg.get("character_id") or "narrator") in ("", "narrator")
+                and str(seg.get("type") or "").lower() in ("", "dialogue")
+                and str(seg.get("text") or "").strip() != ""
+            )
+
+        priority = [idx for idx in plan["priority"] if _candidato_no_narrador(idx)]
+        hints = {
+            idx: text for idx, text in plan["hints"].items()
+            if _candidato_no_narrador(idx)
+        }
+        if issues:
+            self.log(
+                f"🎯 Auditoria: {len(issues)} problema(s); {len(firm)} proposta(s) "
+                f"firme(s), {len(retype)} para narração e "
+                f"{len(priority)} segmento(s) prioritário(s)."
+            )
+
+        candidates_total = len(self._narrator_candidates())
+        excluded_candidates = sum(
+            1 for idx in exclude if _candidato_no_narrador(idx)
         )
+        total = max(0, candidates_total - excluded_candidates)
+        if total:
+            limit = min(_CORRECTION_MAX_SEGMENTS, total)
+            self.log(
+                f"🛠️ A rever {limit} de {total} fala(s) no narrador com "
+                f"{self.model_name}… (pode demorar alguns minutos)"
+            )
+        elif firm or retype:
+            self.log(
+                "🛠️ A aplicar propostas da auditoria "
+                "(sem falas no narrador para rever)…"
+            )
         self.set_progress(0.05, "A corrigir falas no narrador…")
         try:
             revised, corrections, _missing = revise_analysis(
@@ -1434,6 +1653,9 @@ class AudiobookController:
                 only_narrator=True,
                 log_fn=self.log,
                 num_ctx=int(self.user_settings.get("ollama_num_ctx", 0) or 8192),
+                priority_indices=priority,
+                audit_hints=hints,
+                exclude_indices=exclude,
             )
         except Exception as exc:
             logger.exception("Falha na correção assistida de falas")
@@ -1442,15 +1664,48 @@ class AudiobookController:
             self._finish_correction()
             return
 
-        if not corrections:
+        # Propostas firmes da auditoria juntam-se às do modelo.
+        combined = dict(corrections)
+        for idx, cid in firm.items():
+            if 0 <= idx < len(revised) and cid != revised[idx].get("character_id"):
+                combined[idx] = cid
+        for idx, cid in combined.items():
+            if 0 <= idx < len(revised):
+                revised[idx]["character_id"] = cid
+        # Propostas de tipo (ênfase/discurso indirecto): deixam de ser fala.
+        type_changes: dict[int, str] = {}
+        for idx, new_type in retype.items():
+            if 0 <= idx < len(revised):
+                revised[idx]["type"] = new_type
+                revised[idx]["character_id"] = "narrator"
+                combined.pop(idx, None)
+                type_changes[idx] = new_type
+        if not combined and not type_changes:
             self.log("✅ O modelo não propôs alterações às falas no narrador.")
             self.set_progress(1.0, "Nenhuma correção necessária.")
             self._finish_correction()
             return
 
-        self.log(self._format_correction_preview(corrections))
+        changed = set(combined) | set(type_changes)
+        details = [
+            {
+                "id": int(item["segment"]),
+                "de": self.segments[int(item["segment"])].get("character_id", ""),
+                "confianca": "auditoria",
+                "motivo": (f"{item['label']}: {item['detail']} "
+                           f"({item['proposed_change']})"),
+            }
+            for item in issues
+            if item.get("segment") is not None and int(item["segment"]) in changed
+        ]
+        corrections = combined
+        total_changes = len(corrections) + len(type_changes)
+        self.log(self._format_correction_preview(
+            corrections, details=details or None,
+            type_changes=type_changes or None,
+        ))
         self.set_progress(0.9, "À espera de confirmação…")
-        if not self._confirm_corrections(len(corrections)):
+        if not self._confirm_corrections(total_changes):
             self.log("↩️ Correções descartadas; a análise ficou intacta.")
             self.set_progress(1.0, "Correção cancelada.")
             self._finish_correction()
@@ -1458,7 +1713,7 @@ class AudiobookController:
 
         book_hash = update_analysis_segments(
             analysis_path, revised, self.characters,
-            note=f"correção assistida ({len(corrections)} falas)",
+            note=f"correção assistida ({total_changes} falas)",
         )
         if book_hash is None:
             self.log("❌ Não foi possível gravar a análise; alterações não aplicadas.")
@@ -1469,7 +1724,7 @@ class AudiobookController:
         self.segments = revised
         self.ui_after(0, self._display_characters)
         self.log(
-            f"✅ {len(corrections)} fala(s) corrigida(s) e guardada(s). "
+            f"✅ {total_changes} fala(s) corrigida(s) e guardada(s). "
             "Backup: .json.bak."
         )
         try:
@@ -1511,6 +1766,10 @@ class AudiobookController:
         refined_segments = []
         for seg in segments:
             if not isinstance(seg, dict):
+                refined_segments.append(seg)
+                continue
+            if seg.get("needs_review"):
+                # Texto reposto por falha de análise: fica como narração.
                 refined_segments.append(seg)
                 continue
 
@@ -1586,6 +1845,35 @@ class AudiobookController:
 
         return 'neutral'
 
+    @staticmethod
+    def _quote_looks_like_speech(text: str, start: int, end: int,
+                                 body: str) -> bool:
+        """Aspas a meio de uma frase são ênfase, não fala (PT).
+
+        «Chamavam-lhe o «rei do bairro» e ele gostava» tem aspas, mas o trecho
+        não tem sinais de fala nem indicação: fica narração. O critério é o do
+        parser de discurso directo (`core.direct_speech._looks_like_speech`),
+        para o splitter e o parser não terem duas regras diferentes.
+        """
+        try:
+            from core.direct_speech import _looks_like_speech
+        except Exception:  # pragma: no cover - import defensivo
+            return True
+        if _looks_like_speech(body):
+            return True
+        if len(body.split()) >= 5 and re.search(r"[.,!?;:]", body):
+            return True
+        verbs = (r"(?:disse|disse-lhe|perguntou|respondeu|exclamou|gritou|"
+                 r"murmurou|sussurrou|continuou|acrescentou|afirmou|declarou|"
+                 r"resmungou|explodiu|replicou|retorquiu|começou)")
+        before = text[max(0, start - 40):start]
+        after = text[end:end + 30]
+        if re.search(rf"\b{verbs}\s*[:,]?\s*$", before, re.IGNORECASE):
+            return True
+        if re.match(rf"\s*[,;:—–-]?\s*{verbs}\b", after, re.IGNORECASE):
+            return True
+        return False
+
     def _split_discourse_and_narration(self, text: str, character_id: str, emotion: str, pace: float, pause_ms: int,
                                        seg_type: str = "narration") -> list:
         """
@@ -1628,6 +1916,10 @@ class AudiobookController:
             all_matches = []
             # Encontrar aspas/guillemets
             for m in quote_pattern.finditer(text):
+                if not self._quote_looks_like_speech(
+                    text, m.start(), m.end(), m.group(2).strip()
+                ):
+                    continue
                 all_matches.append({
                     'start': m.start(),
                     'end': m.end(),
@@ -2106,7 +2398,7 @@ class AudiobookController:
         all_segments = []
         done_blocks = 0
         prev_tail = ""
-        any_chapter_failed = False
+        fallback_blocks = []
 
         for ci, (chapter, chapter_chunks) in enumerate(zip(chapters, chapter_blocks)):
             if self._stop_event.is_set():
@@ -2168,17 +2460,29 @@ class AudiobookController:
                 for (block_index, block, _), result in zip(batch_tasks, batch_results):
                     global_number = done_blocks + block_index + 1
                     if isinstance(result, Exception):
-                        had_error = True
-                        self.log(f"⚠️ Erro no bloco {global_number}: {result}")
+                        self.log(f"⚠️ Erro no bloco {global_number}: {result} — "
+                                 "texto original em narração, marcado para revisão.")
+                        fallback_blocks.append(global_number)
+                        chapter_segments.extend(
+                            _segmentos_revisao_bloco(block, global_number))
                         continue
                     if result and isinstance(result, dict):
                         raw_segs = result.get("segments", [])
                         had_retry = result.get("_had_retry", False)
-                        if result.get("_failed"):
-                            had_error = True
-                            self.log(f"⛔ Bloco {global_number}: falhou — o capítulo não será guardado em cache.")
+                        if (result.get("_failed") or not isinstance(raw_segs, list)
+                                or not raw_segs):
+                            if result.get("_failed"):
+                                self.log(f"⛔ Bloco {global_number}: falhou na análise — "
+                                         "texto original em narração, marcado para revisão.")
+                            else:
+                                self.log(f"⛔ Bloco {global_number}: sem segmentos — "
+                                         "texto original em narração, marcado para revisão.")
+                            fallback_blocks.append(global_number)
+                            chapter_segments.extend(
+                                _segmentos_revisao_bloco(block, global_number))
+                            continue
                         block_len = len(block)
-                        n_segs = len(raw_segs) if isinstance(raw_segs, list) else 0
+                        n_segs = len(raw_segs)
                         # Alertar se o Ollama devolveu poucos segmentos para o tamanho do bloco
                         # (heurística: esperamos ≥1 segmento por 500 chars).
                         # DISTINÇÃO IMPORTANTE: esta contagem baixa por si só não significa
@@ -2200,15 +2504,22 @@ class AudiobookController:
                         if isinstance(raw_segs, list):
                             chapter_segments.extend(raw_segs)
                     else:
-                        had_error = True
-                        self.log(f"⛔ Bloco {global_number}: resposta vazia — o capítulo não será guardado em cache.")
+                        self.log(f"⛔ Bloco {global_number}: resposta vazia — "
+                                 "texto original em narração, marcado para revisão.")
+                        fallback_blocks.append(global_number)
+                        chapter_segments.extend(
+                            _segmentos_revisao_bloco(block, global_number))
 
             if stopped:
                 self.log(f"⛔ Capítulo {ci+1} interrompido — não foi guardado. "
                          "Os capítulos anteriores estão em cache.")
                 break
 
-            if not had_error and chapter_segments:
+            tem_revisao = any(
+                isinstance(seg, dict) and seg.get("needs_review")
+                for seg in chapter_segments
+            )
+            if chapter_segments and not tem_revisao:
                 chapter_seconds = time.perf_counter() - chapter_started
                 save_chapter(
                     book_hash, chapter, self.model_name, max_block,
@@ -2217,14 +2528,14 @@ class AudiobookController:
                 cached_segments[ci] = chapter_segments
                 self.log(f"💾 Capítulo {ci+1}/{len(chapters)} guardado em cache "
                          f"({len(chapter_segments)} segmentos).")
+            elif tem_revisao:
+                # O texto de recurso não entra na cache: a próxima análise
+                # volta a tentar este capítulo (os outros ficam em cache).
+                self.log(f"⚠️ Capítulo {ci+1} tem texto de recurso marcado para "
+                         "revisão — NÃO fica em cache, para poder ser reanalisado.")
             else:
-                any_chapter_failed = True
-                if had_error:
-                    self.log(f"⚠️ Capítulo {ci+1} teve blocos falhados — "
-                             "NÃO guardado em cache; volta a ser analisado na próxima tentativa.")
-                else:
-                    self.log(f"⚠️ Capítulo {ci+1} ficou sem segmentos — "
-                             "NÃO guardado em cache; volta a ser analisado na próxima tentativa.")
+                self.log(f"⚠️ Capítulo {ci+1} ficou sem segmentos — "
+                         "NÃO guardado em cache.")
 
             all_segments.extend(chapter_segments)
             done_blocks += len(chapter_chunks)
@@ -2234,12 +2545,6 @@ class AudiobookController:
         if self._stop_event.is_set():
             self.log("⛔ Análise interrompida pelo utilizador. Retoma mais tarde: "
                      "os capítulos concluídos não são reprocessados.")
-            return
-
-        if any_chapter_failed:
-            self.log("⛔ A análise ficou incompleta: pelo menos um capítulo falhou. "
-                     "A análise NÃO foi guardada, para não gerar um audiobook com texto em falta. "
-                     "Repete a análise; os capítulos concluídos ficam em cache.")
             return
 
         # 3. SANITIZAÇÃO
@@ -2312,24 +2617,10 @@ class AudiobookController:
         self.segments = self._smart_segment_splitter(self.segments)
 
         # 10. DEDUPLICAÇÃO DE SEGMENTOS
-        # Usar apenas o texto como chave mas permitir repetições que estejam
-        # separadas por mais de 3 segmentos (frases que se repetem no livro são válidas).
-        # O que queremos evitar é o mesmo segmento ser emitido duas vezes consecutivas
-        # pelo Ollama (artefacto de geração), não frases repetidas no texto original.
-        unique_segments = []
-        recent_texts = []   # janela deslizante dos últimos 5 textos
-        for seg in self.segments:
-            text = seg.get("text", "").strip()
-            if not text:
-                continue
-            if text not in recent_texts:
-                unique_segments.append(seg)
-                recent_texts.append(text)
-                if len(recent_texts) > 5:
-                    recent_texts.pop(0)
-            # Se o texto já apareceu recentemente (duplicado consecutivo), ignorar
-        removed = len(self.segments) - len(unique_segments)
-        self.segments = unique_segments
+        # Remove só o mesmo segmento emitido duas vezes seguidas pelo Ollama
+        # (artefacto de geração) e longo. As quebras de capítulo/cena (texto
+        # vazio) e as repetições curtas de propósito («— Não.») são texto.
+        self.segments, removed = _remover_duplicados_consecutivos(self.segments)
         self.log(f"   🧹 Segmentos únicos: {len(self.segments)} ({removed} duplicados consecutivos removidos)")
 
         # 11. BLINDAGEM FINAL
@@ -2492,6 +2783,20 @@ class AudiobookController:
                     self.log("   ℹ️ Fase 3: nada a atribuir.")
             except Exception as e:
                 self.log(f"   ⚠️ Atribuição contextual falhou: {e}")
+
+        # 11f. BLOCOS QUE FALHARAM NA ANÁLISE
+        # O texto desses blocos entrou como narração marcada para revisão; a
+        # atribuição das fases anteriores não os troca de voz no ficheiro.
+        if fallback_blocks:
+            for seg in self.segments:
+                if isinstance(seg, dict) and seg.get("needs_review"):
+                    seg["character_id"] = "narrator"
+                    seg["type"] = "narration"
+            self.log(
+                f"⚠️ {len(fallback_blocks)} bloco(s) falharam na análise e ficaram "
+                "com o texto original em narração, marcados para revisão "
+                f"(needs_review): {', '.join(str(n) for n in fallback_blocks)}."
+            )
 
         # 12. GUARDAR ANÁLISE
         saved = save_analysis(
@@ -4452,12 +4757,15 @@ class AudiobookController:
         # gerados em chamadas com vários textos. A validação, a verificação de
         # F0 e o pós-processamento continuam por segmento no motor
         # (`clone_batch_with_emotion` / `generate_design_batch`); um item que o
-        # lote não aprove é refeito pelo caminho individual. Motores sem lote
-        # mantêm o ciclo individual de sempre.
+        # lote não aprove é refeito pelo caminho individual. Só motores com
+        # `supports_batch` (o Qwen3) usam lotes: nos outros (XTTS, VoxCPM2,
+        # Kokoro) a voz escolhe-se dentro do motor, a partir de campos que os
+        # itens do lote não levam (bank_voice / bank_voice_manual).
         batch_generated = set()
         batch_failed = set()
         pode_lotes = (
-            callable(getattr(self.tts, "clone_batch_with_emotion", None))
+            bool(getattr(self.tts, "supports_batch", False))
+            and callable(getattr(self.tts, "clone_batch_with_emotion", None))
             and callable(getattr(self.tts, "generate_design_batch", None))
         )
         if pode_lotes and n_cached < total:
@@ -4876,7 +5184,7 @@ class AudiobookController:
                 f"⚠️ {len(failed)} segmento(s) falharam e não estão no áudio. "
                 "A cache fica guardada para poderes tentar de novo."
             )
-            confirmed = bool(self.ui_ask_yes_no(
+            confirmed = bool(self.ui_confirm_export_incomplete(
                 "Falhas na geração",
                 f"{len(failed)} segmento(s) falharam.\n\n"
                 "O M4B vai ser criado SEM esses segmentos. A cache fica "
@@ -5757,6 +6065,31 @@ class AudiobookApp(ctk.CTk, AudiobookController):
         self.after(0, ask)
         if not done.wait(300):
             return False
+        return result["value"]
+
+    def ui_confirm_export_incomplete(self, title, message):
+        """Pergunta de exportação com falhas: "Não" por omissão, sem limite.
+
+        Exportar um livro incompleto tem de ser uma escolha explícita: um
+        Enter no diálogo não pode confirmar e a pergunta não expira.
+        """
+        def ask():
+            return bool(messagebox.askyesno(
+                title, message, default=messagebox.NO))
+
+        if threading.current_thread() is threading.main_thread():
+            return ask()
+        result = {"value": False}
+        done = threading.Event()
+
+        def scheduled():
+            try:
+                result["value"] = ask()
+            finally:
+                done.set()
+
+        self.after(0, scheduled)
+        done.wait()
         return result["value"]
 
     def _dialog(self, fn, *args):

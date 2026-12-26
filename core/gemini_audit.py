@@ -546,16 +546,28 @@ def candidate_indexes(
     characters: dict,
     scope: str = "narrador",
     max_segmentos: int = 300,
+    priority: Optional[Sequence[int]] = None,
+    exclude: Optional[Sequence[int]] = None,
 ) -> List[int]:
     """Falas a avaliar: no narrador (``scope="narrador"``) ou todas.
 
     O limite é aplicado com amostragem uniforme pelo livro, como no revisor
     antigo, para o princípio e o fim não ficarem com tratamento diferente.
+    `priority` são os segmentos apontados pela auditoria da análise: entram
+    sempre, antes da amostra dos restantes (a ordem final é a do livro).
+    `exclude` são segmentos que não devem ser revistos (ex.: uma ênfase que
+    a auditoria propõe passar a narração).
     """
+    excluded: set = set()
+    for idx in exclude or []:
+        try:
+            excluded.add(int(idx))
+        except (TypeError, ValueError):
+            continue
     all_scopes = str(scope or "narrador").strip().lower() in ("todos", "todas", "all")
     out: List[int] = []
     for idx, seg in enumerate(segments):
-        if not isinstance(seg, dict) or not _is_speech(seg):
+        if idx in excluded or not isinstance(seg, dict) or not _is_speech(seg):
             continue
         if not str(seg.get("text") or "").strip():
             continue
@@ -565,8 +577,25 @@ def candidate_indexes(
         out.append(idx)
     limit = max(1, int(max_segmentos or 0))
     if len(out) > limit:
-        step = len(out) / limit
-        out = [out[int(i * step)] for i in range(limit)]
+        chosen: List[int] = []
+        if priority:
+            allowed = set(out)
+            for idx in priority:
+                try:
+                    idx = int(idx)
+                except (TypeError, ValueError):
+                    continue
+                if idx in allowed and idx not in chosen:
+                    chosen.append(idx)
+                if len(chosen) >= limit:
+                    break
+        taken = set(chosen)
+        rest = [idx for idx in out if idx not in taken]
+        room = limit - len(chosen)
+        if room > 0 and rest:
+            step = len(rest) / room
+            chosen += [rest[int(i * step)] for i in range(room)]
+        out = sorted(chosen)
     return out
 
 
@@ -739,6 +768,8 @@ def audit_with_gemini(
     api_key: Optional[str] = None,
     model: Optional[str] = None,
     max_segmentos: int = 300,
+    priority_indexes: Optional[Sequence[int]] = None,
+    exclude_indexes: Optional[Sequence[int]] = None,
     lote: int = DEFAULT_BATCH,
     janela: int = DEFAULT_WINDOW,
     timeout: int = GEMINI_TIMEOUT,
@@ -786,7 +817,10 @@ def audit_with_gemini(
             "Definições → Auditoria Gemini."
         )
 
-    candidates = candidate_indexes(segments, characters, scope_norm, max_segmentos)
+    candidates = candidate_indexes(
+        segments, characters, scope_norm, max_segmentos,
+        priority=priority_indexes, exclude=exclude_indexes,
+    )
     result.candidates = len(candidates)
     if not candidates:
         return result

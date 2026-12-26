@@ -214,5 +214,24 @@ class TestIntegration(unittest.TestCase):
         self.assertEqual(segments[-1]["character_id"], "mickey7")
 
 
+
+class TestTagComArtigoFeminino(unittest.TestCase):
+    def test_disso_a_marta_atribui_a_fala_a_marta(self):
+        text = "— Bom dia — disse a Marta."
+        segments = [
+            {"text": "Bom dia", "character_id": "narrator", "type": "dialogue"},
+            {"text": "disse a Marta.", "character_id": "narrator",
+             "type": "dialogue_tag"},
+        ]
+        characters = {
+            "narrator": dict(NARRATOR),
+            "ana": {"name": "Ana", "description": "voz feminina"},
+            "marta": {"name": "Marta",
+                      "description": "Mulher idosa, mãe de Ana"},
+        }
+        attribute_dialogue(segments, text, characters)
+        self.assertEqual(segments[0]["character_id"], "marta")
+
+
 if __name__ == "__main__":
     unittest.main()

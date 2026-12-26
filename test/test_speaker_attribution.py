@@ -657,5 +657,32 @@ class TestOrphanCharacters(unittest.TestCase):
         self.assertIn("glen", chars)
 
 
+
+class TestDescricaoNaoRoubaNomeETagComArtigo(unittest.TestCase):
+    CHARACTERS = {
+        "narrator": {"name": "Narrador"},
+        "ana": {"name": "Ana", "description": "voz feminina, jovem"},
+        "rui": {"name": "Rui", "description": "voz masculina"},
+        "marta": {"name": "Marta", "description": "Mulher idosa, mãe de Ana"},
+        "vince": {"name": "Vince", "description": "voz masculina"},
+    }
+
+    def test_descricao_nao_torna_o_nome_de_outra_ambiguo(self):
+        from core.speaker_attribution import _CharacterIndex
+        index = _CharacterIndex(self.CHARACTERS)
+        self.assertEqual(index.resolve("Ana"), "ana")
+        self.assertNotIn("ana", index.ambiguous)
+        self.assertEqual(index.resolve("Marta"), "marta")
+
+    def test_disso_a_marta_e_sujeito_feminino(self):
+        self.assertEqual(tag_name("disse a Marta.", self.CHARACTERS), "Marta")
+
+    def test_disso_a_vince_continua_destinatario(self):
+        self.assertIsNone(tag_name("disse a Vince.", self.CHARACTERS))
+
+    def test_sem_elenco_mantem_a_regra_antiga(self):
+        self.assertIsNone(tag_name("disse a Marta."))
+
+
 if __name__ == "__main__":
     unittest.main()

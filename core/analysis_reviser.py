@@ -3,7 +3,7 @@ import re
 import json
 import logging
 import requests
-from typing import Dict, List, Tuple, Set
+from typing import Dict, List, Optional, Sequence, Set, Tuple
 
 logger = logging.getLogger(__name__)
 
@@ -45,10 +45,14 @@ Responde apenas com o nome exato da personagem (como está na lista) ou "narrato
     return prompt
 
 
-def build_speaker_prompt_batch(items: List[Tuple[int, str]], character_names: List[str]) -> str:
+def build_speaker_prompt_batch(items: List[Tuple[int, str]], character_names: List[str],
+                               hints: Optional[Dict[int, str]] = None) -> str:
     """
     Constrói um prompt em lote. Funciona tanto para livros clássicos 
     (diálogos embutidos) como contemporâneos (diálogos limpos).
+
+    `hints` (opcional) é {local_idx: pista} — as propostas da auditoria da
+    análise (ex.: «a indicação nomeia o Rui») entram junto ao excerto.
     """
     names_list = ", ".join(character_names)
     excerpt_lines = []
@@ -56,7 +60,13 @@ def build_speaker_prompt_batch(items: List[Tuple[int, str]], character_names: Li
     for local_idx, text in items:
         # Aumentámos o limite para 800 chars para apanhar parágrafos clássicos inteiros
         snippet = text if len(text) <= 800 else text[:800] + "..."
-        excerpt_lines.append(f'{local_idx}. "{snippet}"')
+        hint = (hints or {}).get(local_idx)
+        if hint:
+            excerpt_lines.append(
+                f'{local_idx}. "{snippet}" (pista da auditoria: {hint})'
+            )
+        else:
+            excerpt_lines.append(f'{local_idx}. "{snippet}"')
         
     excerpts_block = "\n".join(excerpt_lines)
     
@@ -259,10 +269,20 @@ def revise_analysis(
     only_narrator: bool = False,
     log_fn=None,
     num_ctx: int = 8192,
+    priority_indices: Optional[Sequence[int]] = None,
+    audit_hints: Optional[Dict[int, str]] = None,
+    exclude_indices: Optional[Sequence[int]] = None,
 ) -> Tuple[List[dict], Dict[int, str], List[str]]:
     """
     Revisa a atribuição de falas e verifica se há texto em falta.
     Retorna: (segments, corrections, missing_blocks)
+
+    `priority_indices` são os segmentos que a auditoria da análise aponta
+    (ver `core.analysis_audit.collect_issues`): entram sempre na revisão,
+    antes da amostra uniforme do resto do livro. `audit_hints` acrescenta a
+    pista da auditoria ({índice: texto}) ao excerto enviado ao modelo.
+    `exclude_indices` são segmentos que o modelo não deve rever (ex.: uma
+    ênfase entre aspas que a auditoria propõe passar a narração).
 
     Bug 5 fix: trabalhar sobre uma cópia dos segmentos para não mutar a lista original.
     """
@@ -271,6 +291,13 @@ def revise_analysis(
 
     # Bug 5: copiar para não mutar a lista original passada pelo chamador
     segments = [seg.copy() for seg in segments]
+
+    excluded: Set[int] = set()
+    for idx in exclude_indices or []:
+        try:
+            excluded.add(int(idx))
+        except (TypeError, ValueError):
+            continue
 
     # ---- Parte 1: correção de falas ----------------------------------------
     name_to_id: Dict[str, str] = {}
@@ -284,6 +311,8 @@ def revise_analysis(
     dialogue_pattern = re.compile(r'["«»]|—')
     candidates = []
     for idx, seg in enumerate(segments):
+        if idx in excluded:
+            continue
         text = str(seg.get("text") or "").strip()
         if not text:
             continue
@@ -306,15 +335,49 @@ def revise_analysis(
 
     log_fn(f"🔍 A revisar atribuição de falas em {len(candidates)} segmentos com diálogo...")
 
+    priority_list: List[Tuple[int, dict]] = []
+    if priority_indices:
+        by_idx = {idx: (idx, seg) for idx, seg in candidates}
+        seen: Set[int] = set()
+        for idx in priority_indices:
+            try:
+                idx = int(idx)
+            except (TypeError, ValueError):
+                continue
+            if idx in by_idx and idx not in seen:
+                priority_list.append(by_idx[idx])
+                seen.add(idx)
+
     if len(candidates) > max_segments:
-        # Amostragem uniforme em vez de "os primeiros 200": o limite existe
-        # para controlar o custo, mas cortar só o início do livro deixava os
-        # capítulos finais por rever (atribuições inconsistentes entre o
-        # princípio e o fim).
-        step = len(candidates) / max_segments
-        candidates = [candidates[int(i * step)] for i in range(max_segments)]
-        log_fn(f"   ℹ️ Revisão limitada a {max_segments} segmentos, "
-               f"distribuídos uniformemente pelo livro.")
+        if priority_list:
+            # A lista da auditoria entra primeiro; o espaço que sobrar é
+            # preenchido com amostragem uniforme dos restantes, para o
+            # princípio e o fim do livro continuarem representados.
+            head = priority_list[:max_segments]
+            taken = {idx for idx, _seg in head}
+            rest = [c for c in candidates if c[0] not in taken]
+            room = max_segments - len(head)
+            sampled = 0
+            if room > 0 and rest:
+                step = len(rest) / room
+                picked = [rest[int(i * step)] for i in range(room)]
+                head += picked
+                sampled = len(picked)
+            candidates = sorted(head, key=lambda c: c[0])
+            log_fn(
+                f"   🎯 Revisão limitada a {max_segments} segmentos: "
+                f"{len(head) - sampled} indicados pela auditoria primeiro"
+                + (f", {sampled} amostrados pelo livro." if sampled else ".")
+            )
+        else:
+            # Amostragem uniforme em vez de "os primeiros 200": o limite existe
+            # para controlar o custo, mas cortar só o início do livro deixava os
+            # capítulos finais por rever (atribuições inconsistentes entre o
+            # princípio e o fim).
+            step = len(candidates) / max_segments
+            candidates = [candidates[int(i * step)] for i in range(max_segments)]
+            log_fn(f"   ℹ️ Revisão limitada a {max_segments} segmentos, "
+                   f"distribuídos uniformemente pelo livro.")
 
     corrections: Dict[int, str] = {}
     ollama_url = ollama_base_url.rstrip("/")
@@ -335,7 +398,18 @@ def revise_analysis(
 
     for batch_num, batch in enumerate(batches):
         items = [(local_i, seg.get("text", "")) for local_i, (idx, seg) in enumerate(batch)]
-        prompt = build_speaker_prompt_batch(items, names)
+        if audit_hints:
+            local_hints = {
+                local_i: audit_hints[idx]
+                for local_i, (idx, _seg) in enumerate(batch)
+                if audit_hints.get(idx)
+            }
+        else:
+            local_hints = {}
+        if local_hints:
+            prompt = build_speaker_prompt_batch(items, names, hints=local_hints)
+        else:
+            prompt = build_speaker_prompt_batch(items, names)
         batch_results = get_ollama_response_batch(
             prompt, ollama_url, model_name, n_items=len(batch), num_ctx=num_ctx
         )
