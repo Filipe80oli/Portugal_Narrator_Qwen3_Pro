@@ -42,7 +42,6 @@ def release_model(model_attr: str, engine, log_fn=None) -> None:
     Liberta um modelo TTS da VRAM e força o garbage collector.
     `model_attr`: "model_base" ou "model_design"
     """
-    import torch
     log = log_fn or logger.info
     model = getattr(engine, model_attr, None)
     if model is None:
@@ -57,9 +56,15 @@ def release_model(model_attr: str, engine, log_fn=None) -> None:
     setattr(engine, model_attr, None)
     del model
     gc.collect()
-    if torch.cuda.is_available():
-        torch.cuda.empty_cache()
-        torch.cuda.synchronize()
+    # Sem torch instalado (testes, ambientes mínimos) a limpeza de VRAM não
+    # se aplica; libertar o modelo não pode falhar só por isso.
+    try:
+        import torch
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+            torch.cuda.synchronize()
+    except Exception:
+        pass
     log(f"✅ '{model_attr}' libertado.")
 
 

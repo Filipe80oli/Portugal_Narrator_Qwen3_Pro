@@ -2106,6 +2106,7 @@ class AudiobookController:
         all_segments = []
         done_blocks = 0
         prev_tail = ""
+        any_chapter_failed = False
 
         for ci, (chapter, chapter_chunks) in enumerate(zip(chapters, chapter_blocks)):
             if self._stop_event.is_set():
@@ -2173,6 +2174,9 @@ class AudiobookController:
                     if result and isinstance(result, dict):
                         raw_segs = result.get("segments", [])
                         had_retry = result.get("_had_retry", False)
+                        if result.get("_failed"):
+                            had_error = True
+                            self.log(f"⛔ Bloco {global_number}: falhou — o capítulo não será guardado em cache.")
                         block_len = len(block)
                         n_segs = len(raw_segs) if isinstance(raw_segs, list) else 0
                         # Alertar se o Ollama devolveu poucos segmentos para o tamanho do bloco
@@ -2195,13 +2199,16 @@ class AudiobookController:
 
                         if isinstance(raw_segs, list):
                             chapter_segments.extend(raw_segs)
+                    else:
+                        had_error = True
+                        self.log(f"⛔ Bloco {global_number}: resposta vazia — o capítulo não será guardado em cache.")
 
             if stopped:
                 self.log(f"⛔ Capítulo {ci+1} interrompido — não foi guardado. "
                          "Os capítulos anteriores estão em cache.")
                 break
 
-            if chapter_segments or not had_error:
+            if not had_error and chapter_segments:
                 chapter_seconds = time.perf_counter() - chapter_started
                 save_chapter(
                     book_hash, chapter, self.model_name, max_block,
@@ -2211,8 +2218,13 @@ class AudiobookController:
                 self.log(f"💾 Capítulo {ci+1}/{len(chapters)} guardado em cache "
                          f"({len(chapter_segments)} segmentos).")
             else:
-                self.log(f"⚠️ Capítulo {ci+1} ficou sem segmentos e teve erros — "
-                         "não guardado, para tentar de novo na próxima análise.")
+                any_chapter_failed = True
+                if had_error:
+                    self.log(f"⚠️ Capítulo {ci+1} teve blocos falhados — "
+                             "NÃO guardado em cache; volta a ser analisado na próxima tentativa.")
+                else:
+                    self.log(f"⚠️ Capítulo {ci+1} ficou sem segmentos — "
+                             "NÃO guardado em cache; volta a ser analisado na próxima tentativa.")
 
             all_segments.extend(chapter_segments)
             done_blocks += len(chapter_chunks)
@@ -2222,6 +2234,12 @@ class AudiobookController:
         if self._stop_event.is_set():
             self.log("⛔ Análise interrompida pelo utilizador. Retoma mais tarde: "
                      "os capítulos concluídos não são reprocessados.")
+            return
+
+        if any_chapter_failed:
+            self.log("⛔ A análise ficou incompleta: pelo menos um capítulo falhou. "
+                     "A análise NÃO foi guardada, para não gerar um audiobook com texto em falta. "
+                     "Repete a análise; os capítulos concluídos ficam em cache.")
             return
 
         # 3. SANITIZAÇÃO
@@ -3760,15 +3778,6 @@ class AudiobookController:
                 best = (score, data)
         return best[1] if best else None
 
-    def _preview_speed(self) -> float:
-        try:
-            return float(self.ui_get_speed() or 1.0)
-        except Exception:                                        # noqa: BLE001
-            try:
-                return float(getattr(self, "_gen_speed", 1.0) or 1.0)
-            except (TypeError, ValueError):
-                return 1.0
-
     def preview_chapters(self) -> tuple[list[dict], bool]:
         """Capítulos previstos e se os instantes são exatos.
 
@@ -4437,10 +4446,168 @@ class AudiobookController:
                      f"{target_lufs_from_settings(self.user_settings):.1f} "
                      f"LUFS por segmento.")
 
+        # ── Geração em lotes por personagem (Qwen3-TTS) ─────────────────────
+        # Segmentos fora do cache são agrupados pela voz que os lê (personagem
+        # + referência, no clone; personagem + descrição/emoção, no design) e
+        # gerados em chamadas com vários textos. A validação, a verificação de
+        # F0 e o pós-processamento continuam por segmento no motor
+        # (`clone_batch_with_emotion` / `generate_design_batch`); um item que o
+        # lote não aprove é refeito pelo caminho individual. Motores sem lote
+        # mantêm o ciclo individual de sempre.
+        batch_generated = set()
+        batch_failed = set()
+        pode_lotes = (
+            callable(getattr(self.tts, "clone_batch_with_emotion", None))
+            and callable(getattr(self.tts, "generate_design_batch", None))
+        )
+        if pode_lotes and n_cached < total:
+            max_seg = max(1, int(getattr(self.tts, "batch_max_segments", 4) or 4))
+            max_chars = max(1, int(getattr(self.tts, "batch_max_chars", 4000) or 4000))
+            grupos = {}
+            for i, seg in enumerate(self.segments):
+                if not isinstance(seg, dict) or self._is_break(seg):
+                    continue
+                if i in cached_indices:
+                    continue
+                text = seg.get("text", "").strip()
+                if not text:
+                    continue
+                seg_cid = (seg.get("character_id", "narrator")
+                           if mode != "narrator" else "narrator")
+                cdata = self.characters.get(seg_cid, self.characters.get("narrator", {}))
+                emotion = seg.get("emotion", "neutral")
+                pace = float(seg.get("pace", 1.0)) * speed
+                if getattr(self.tts, "supports_voice_design", True):
+                    use_clone = self.voice_mode_of(cdata) == "clone"
+                else:
+                    use_clone = True
+                if use_clone:
+                    chave = (
+                        "clone", seg_cid,
+                        str(cdata.get("ref_audio") or ""),
+                        str(cdata.get("ref_text") or ""),
+                    )
+                else:
+                    chave = (
+                        "design", seg_cid,
+                        self._voice_description_for_tts(cdata),
+                        str(emotion),
+                        character_gender(cdata, seg_cid),
+                    )
+                grupos.setdefault(chave, []).append(
+                    (i, text, seg_cid, cdata, emotion, pace)
+                )
+            pendentes = sum(len(v) for v in grupos.values())
+            if pendentes:
+                lotes = []
+                for chave, membros in grupos.items():
+                    atual, chars = [], 0
+                    for membro in membros:
+                        texto = membro[1]
+                        if atual and (len(atual) >= max_seg
+                                      or chars + len(texto) > max_chars):
+                            lotes.append((chave, atual))
+                            atual, chars = [], 0
+                        atual.append(membro)
+                        chars += len(texto)
+                    if atual:
+                        lotes.append((chave, atual))
+                self.log(
+                    f"🧩 Geração em lotes: {pendentes} segmento(s) em "
+                    f"{len(lotes)} lote(s) (até {max_seg} por personagem)."
+                )
+                feitos = 0
+                for n_lote, (chave, membros) in enumerate(lotes, 1):
+                    if self._stop_event.is_set():
+                        break
+                    nome = membros[0][3].get("name", "?")
+                    modo_voz = "clone" if chave[0] == "clone" else "design"
+                    self.log(
+                        f"  🧩 Lote {n_lote}/{len(lotes)}: {len(membros)} "
+                        f"segmento(s) de {nome} ({modo_voz})"
+                    )
+                    itens = []
+                    for (i, text, seg_cid, cdata, emotion, pace) in membros:
+                        out_wav = str(self.tts.segment_cache_path(i))
+                        if chave[0] == "clone":
+                            ref_audio = cdata.get("ref_audio")
+                            if self.voice_mode_of(cdata) != "clone":
+                                ref_audio = None
+                            itens.append({
+                                "text": text,
+                                "ref_audio": ref_audio,
+                                "emotion": emotion,
+                                "pace": pace,
+                                "out_path": out_wav,
+                                "ref_text": cdata.get("ref_text", ""),
+                                "voice_description": self._voice_description_for_tts(cdata),
+                                "cache_key": voice_keys.get(i, ""),
+                                "character_id": seg_cid,
+                                "tts_voice": cdata.get("tts_voice", ""),
+                                "gender": character_gender(cdata, seg_cid),
+                            })
+                        else:
+                            itens.append({
+                                "text": text,
+                                "description": self._voice_description_for_tts(cdata),
+                                "emotion": emotion,
+                                "pace": pace,
+                                "out_path": out_wav,
+                                "cache_key": voice_keys.get(i, ""),
+                                "gender": character_gender(cdata, seg_cid),
+                            })
+                    try:
+                        if chave[0] == "clone":
+                            resultados = await asyncio.to_thread(
+                                self.tts.clone_batch_with_emotion, itens
+                            )
+                        else:
+                            resultados = await asyncio.to_thread(
+                                self.tts.generate_design_batch, itens
+                            )
+                    except Exception as exc:
+                        self.log(
+                            f"   ⚠️ Lote falhou por completo ({exc}); "
+                            "a repetir um a um."
+                        )
+                        resultados = [None] * len(itens)
+                    if (not isinstance(resultados, (list, tuple))
+                            or len(resultados) != len(itens)):
+                        resultados = [None] * len(itens)
+                    for (i, text, seg_cid, cdata, emotion, pace), ok in zip(
+                            membros, resultados):
+                        out_wav = self.tts.segment_cache_path(i)
+                        if ok:
+                            batch_generated.add(i)
+                            self.tts.save_segment_metadata(i, text, str(out_wav), True)
+                        elif ok is False:
+                            batch_failed.add(i)
+                            failed_segments.append(i)
+                            try:
+                                Path(out_wav).unlink(missing_ok=True)
+                            except Exception:
+                                pass
+                    feitos += len(membros)
+                    self.set_progress(
+                        min(0.99, (len(cached_indices) + feitos) / max(1, total)),
+                        f"Geração em lotes {feitos}/{pendentes}",
+                    )
+                self.log(
+                    f"🧩 Lotes: {len(batch_generated)} gerado(s), "
+                    f"{len(batch_failed)} falhado(s)."
+                )
+        base_progresso = (
+            min(0.99, (len(cached_indices) + len(batch_generated)) / max(1, total))
+            if pode_lotes else 0.0
+        )
+
         for i, seg in enumerate(self.segments):
             if self._stop_event.is_set():
                 break
-            self.set_progress(i / total, f"Segmento {i+1}/{total}")
+            self.set_progress(
+                max(i / total, base_progresso) if base_progresso else i / total,
+                f"Segmento {i+1}/{total}",
+            )
             if not isinstance(seg, dict):
                 continue
 
@@ -4450,6 +4617,26 @@ class AudiobookController:
                     _append_audio_entry(
                         audio_sequence, audio_entries, pause_wav, i, "pause"
                     )
+                continue
+
+            if i in batch_generated:
+                out_wav = str(self.tts.segment_cache_path(i))
+                if not self._validate_audio_file(out_wav, i+1):
+                    failed_segments.append(i)
+                    continue
+                final_wav = self._voice_with_effects(i, out_wav)
+                self._level_voice(i, final_wav)
+                _append_audio_entry(
+                    audio_sequence, audio_entries, final_wav, i, "voice"
+                )
+                pause_wav = self._pause_audio(seg)
+                if pause_wav:
+                    _append_audio_entry(
+                        audio_sequence, audio_entries, pause_wav, i, "pause"
+                    )
+                continue
+
+            if i in batch_failed:
                 continue
 
             if i in cached_indices:
@@ -4684,6 +4871,25 @@ class AudiobookController:
         if not audio_seq:
             return
 
+        if failed:
+            self.log(
+                f"⚠️ {len(failed)} segmento(s) falharam e não estão no áudio. "
+                "A cache fica guardada para poderes tentar de novo."
+            )
+            confirmed = bool(self.ui_ask_yes_no(
+                "Falhas na geração",
+                f"{len(failed)} segmento(s) falharam.\n\n"
+                "O M4B vai ser criado SEM esses segmentos. A cache fica "
+                "guardada para poderes tentar de novo.\n\n"
+                "Exportar mesmo assim?",
+            ))
+            if not confirmed:
+                self.log(
+                    "⛔ Exportação cancelada pelo utilizador: a cache fica "
+                    "intacta para tentar de novo."
+                )
+                return
+
         # A atribuição escolhe vozes SEPARADAS no banco, mas o Qwen3-TTS não
         # segue o F0 da referência de forma previsível: no ensaio, a voz de
         # 149 Hz da Kaitlyn saiu a 181 Hz, quase igual à de 206 Hz da Casey.
@@ -4759,34 +4965,52 @@ class AudiobookController:
             chapter_titles=self._chapter_titles_for_export(),
         )
         if ok:
-            # Só depois de o M4B existir no disco é que os temporários podem
-            # ser apagados. Se a exportação falhar, o cache fica intacto para
-            # a próxima tentativa não obrigar a regenerar tudo.
-            output_path = OUTPUT_DIR / f"{safe_filename(title)}.m4b"
-            cleanup = {}
-            if output_path.is_file():
-                cleanup = await asyncio.to_thread(
-                    self._cleanup_temp_after_export
+            if failed:
+                # Há falhas: o M4B está incompleto e a cache NUNCA é limpa.
+                # O utilizador tem de poder regenerar só os segmentos em falta.
+                self.log(
+                    f"⚠️ M4B criado com {len(failed)} segmento(s) em falta; "
+                    "temporários mantidos para poder regenerar."
+                )
+                message = (
+                    f"Audiobook criado com {len(failed)} segmento(s) em falta:\n"
+                    f"{title}.m4b\n\n"
+                    "A cache foi mantida. Regenera os segmentos em falta e "
+                    "exporta de novo."
+                )
+                self.ui_after(
+                    0,
+                    lambda: self.ui_show_warning("Audiobook incompleto", message),
                 )
             else:
-                self.log(
-                    f"⚠️ M4B não encontrado em {output_path}; "
-                    "temporários mantidos."
-                )
+                # Só depois de o M4B existir no disco é que os temporários podem
+                # ser apagados. Se a exportação falhar, o cache fica intacto para
+                # a próxima tentativa não obrigar a regenerar tudo.
+                output_path = OUTPUT_DIR / f"{safe_filename(title)}.m4b"
+                cleanup = {}
+                if output_path.is_file():
+                    cleanup = await asyncio.to_thread(
+                        self._cleanup_temp_after_export
+                    )
+                else:
+                    self.log(
+                        f"⚠️ M4B não encontrado em {output_path}; "
+                        "temporários mantidos."
+                    )
 
-            parts = []
-            if cleanup.get("files"):
-                parts.append("🧹 Temporários apagados.")
-            if cleanup.get("moved") or cleanup.get("reused"):
-                parts.append("💾 Vozes guardadas em voices/.")
-            suffix = ""
-            if parts and not cleanup.get("errors"):
-                suffix = "\n\n" + "\n".join(parts)
-            message = f"Audiobook criado:\n{title}.m4b{suffix}"
-            self.ui_after(
-                0,
-                lambda: self.ui_show_info("Sucesso", message),
-            )
+                parts = []
+                if cleanup.get("files"):
+                    parts.append("🧹 Temporários apagados.")
+                if cleanup.get("moved") or cleanup.get("reused"):
+                    parts.append("💾 Vozes guardadas em voices/.")
+                suffix = ""
+                if parts and not cleanup.get("errors"):
+                    suffix = "\n\n" + "\n".join(parts)
+                message = f"Audiobook criado:\n{title}.m4b{suffix}"
+                self.ui_after(
+                    0,
+                    lambda: self.ui_show_info("Sucesso", message),
+                )
 
     def _cleanup_temp_after_export(self) -> dict:
         """Move as vozes persistentes e esvazia o temp_audio_chunks.
@@ -5519,7 +5743,21 @@ class AudiobookApp(ctk.CTk, AudiobookController):
         return [read_sound_panel_values(ev) for ev in self.sound_events]
 
     def ui_ask_yes_no(self, title, message):
-        return bool(messagebox.askyesno(title, message))
+        if threading.current_thread() is threading.main_thread():
+            return bool(messagebox.askyesno(title, message))
+        result = {"value": False}
+        done = threading.Event()
+
+        def ask():
+            try:
+                result["value"] = bool(messagebox.askyesno(title, message))
+            finally:
+                done.set()
+
+        self.after(0, ask)
+        if not done.wait(300):
+            return False
+        return result["value"]
 
     def _dialog(self, fn, *args):
         """Mostra um diálogo na thread principal, venha de onde vier o pedido."""

@@ -1194,11 +1194,22 @@ class TestUiTimelineIntegration(unittest.TestCase):
                 captured["files"] = files
                 return True
 
-            with mock.patch.object(appmod, "OUTPUT_DIR", root), \
-                    mock.patch.object(appmod, "create_m4b", fake_create_m4b):
-                asyncio.run(appmod.AudiobookController._concatenate_and_finish(
-                    Host(), 1, 0, [], [voice], entries,
-                ))
+            # Isolar de sounds/: o teste só precisa de resolver "sad" e "rain"
+            # num SoundDB temporário (sem a pasta real da máquina).
+            sounds = root / "sounds_teste"
+            _make_wav(sounds / "music" / "sad.wav", 0.1)
+            _make_wav(sounds / "nature" / "rain.wav", 0.1)
+            old_db = sound_db_module._db
+            sound_db_module._db = None
+            try:
+                with mock.patch.object(sound_db_module, "SOUNDS_DIR", sounds), \
+                        mock.patch.object(appmod, "OUTPUT_DIR", root), \
+                        mock.patch.object(appmod, "create_m4b", fake_create_m4b):
+                    asyncio.run(appmod.AudiobookController._concatenate_and_finish(
+                        Host(), 1, 0, [], [voice], entries,
+                    ))
+            finally:
+                sound_db_module._db = old_db
 
             timeline = captured.get("timeline")
             self.assertIsNotNone(timeline)

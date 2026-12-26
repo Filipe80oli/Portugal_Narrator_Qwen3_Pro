@@ -457,17 +457,30 @@ class TestCinemaMixer(unittest.TestCase):
             self.skipTest("soundfile/numpy ausentes")
 
         from cinema.mixer import mix_segment_with_sfx
+        from cinema import sound_db as sound_db_module
 
         with tempfile.TemporaryDirectory() as tmp:
             voice = Path(tmp) / "voice.wav"
             sr = 24000
             sf.write(str(voice), np.zeros(sr, dtype=np.float32), sr)  # 1s
-            out = mix_segment_with_sfx(
-                str(voice),
-                [{"sound": "rain", "duration": 1.0, "volume": -6,
-                  "position": "after"}],
-                Path(tmp), 0, lambda _m: None,
-            )
+            # Isolar de sounds/: o mixer precisa de encontrar "rain" neste
+            # SoundDB temporário, sem depender da pasta real da máquina.
+            sounds = Path(tmp) / "sounds"
+            (sounds / "nature").mkdir(parents=True)
+            sf.write(str(sounds / "nature" / "rain.wav"),
+                     np.zeros(sr, dtype=np.float32), sr)
+            old_db = sound_db_module._db
+            sound_db_module._db = None
+            try:
+                with mock.patch.object(sound_db_module, "SOUNDS_DIR", sounds):
+                    out = mix_segment_with_sfx(
+                        str(voice),
+                        [{"sound": "rain", "duration": 1.0, "volume": -6,
+                          "position": "after"}],
+                        Path(tmp), 0, lambda _m: None,
+                    )
+            finally:
+                sound_db_module._db = old_db
             self.assertNotEqual(out, str(voice))
             self.assertTrue(Path(out).exists())
             audio, _ = sf.read(out)
@@ -606,7 +619,372 @@ class TestRevisaoExterna(unittest.TestCase):
         result, calls, _ = self._run_analyze([self._INCOMPLETE, "não é json"])
         self.assertEqual(calls, 2)
         self.assertTrue(result.get("_had_retry"))
+        self.assertTrue(result.get("_failed"))
         self.assertEqual(len(result["segments"]), 1)
+
+    def test_analyze_block_keeps_num_ctx_fixed_on_retry(self):
+        result, calls, payloads = self._run_analyze(
+            [self._INCOMPLETE, "não é json", "não é json"], max_retries=2
+        )
+        self.assertEqual(calls, 3)
+        self.assertTrue(result.get("_failed"))
+        ctxs = [p["options"]["num_ctx"] for p in payloads]
+        self.assertEqual(len(set(ctxs)), 1, ctxs)
+
+    def test_analyze_block_splits_on_final_timeout(self):
+        import asyncio
+        from core import ollama_analyzer as oa
+        block = ("Primeira frase do bloco. " * 40 + "\n\n"
+                 + "Segunda frase do bloco. " * 40)
+        payloads = []
+        calls = {"n": 0}
+
+        def fake_post(*args, **kwargs):
+            payloads.append(kwargs.get("json") or {})
+            calls["n"] += 1
+            if calls["n"] == 1:
+                raise oa.requests.exceptions.Timeout("timeout")
+            resp = mock.Mock()
+            resp.raise_for_status.return_value = None
+            prompt = (kwargs.get("json") or {}).get("prompt", "")
+            marker = 'TEXTO A ANALISAR:\n""" '
+            start = prompt.find(marker)
+            end = prompt.find(' """\n\nResponde APENAS', start)
+            text = (prompt[start + len(marker):end].strip()
+                    if start != -1 and end != -1 else "")
+            resp.json.return_value = {
+                "done_reason": "stop",
+                "response": json.dumps({"segments": [{
+                    "speaker": "narrator", "type": "narration",
+                    "emotion": "neutral", "text": text,
+                }]}),
+            }
+            return resp
+
+        with mock.patch.object(oa.requests, "post", side_effect=fake_post):
+            result = asyncio.run(oa.analyze_block(
+                "http://localhost:11434/api/generate", "qwen3",
+                block, "", {}, None, max_retries=0, user_settings={}))
+        self.assertEqual(calls["n"], 3)  # original (timeout) + 2 metades
+        self.assertFalse(result.get("_failed"))
+        self.assertTrue(result.get("_had_retry"))
+        self.assertEqual(len(result["segments"]), 2)
+        ctxs = [p["options"]["num_ctx"] for p in payloads]
+        self.assertEqual(len(set(ctxs)), 1, ctxs)
+
+    def test_analyze_block_empty_segments_is_failed_for_short_text(self):
+        import asyncio
+        from core import ollama_analyzer as oa
+        with mock.patch.object(
+                oa.requests, "post",
+                side_effect=self._fake_post([{"segments": []}])):
+            result = asyncio.run(oa.analyze_block(
+                "http://localhost:11434/api/generate", "qwen3",
+                "Fim.", "", {}, None, max_retries=0, user_settings={}))
+        self.assertTrue(result.get("_failed"))
+        self.assertEqual(result["segments"], [])
+
+    def test_analyze_block_splits_on_length_truncation(self):
+        import asyncio
+        from core import ollama_analyzer as oa
+        block = ("Primeira frase do bloco. " * 40 + "\n\n"
+                 + "Segunda frase do bloco. " * 40)
+        payloads = []
+        calls = {"n": 0}
+
+        def fake_post(*args, **kwargs):
+            payloads.append(kwargs.get("json") or {})
+            calls["n"] += 1
+            resp = mock.Mock()
+            resp.raise_for_status.return_value = None
+            if calls["n"] == 1:
+                resp.json.return_value = {
+                    "done_reason": "length",
+                    "response": ('{"segments": [{"speaker": "narrator", '
+                                 '"type": "narration", "emotion": "neutral", '
+                                 '"text": "cortado'),
+                }
+                return resp
+            prompt = (kwargs.get("json") or {}).get("prompt", "")
+            marker = 'TEXTO A ANALISAR:\n""" '
+            start = prompt.find(marker)
+            end = prompt.find(' """\n\nResponde APENAS', start)
+            text = (prompt[start + len(marker):end].strip()
+                    if start != -1 and end != -1 else "")
+            resp.json.return_value = {
+                "done_reason": "stop",
+                "response": json.dumps({"segments": [{
+                    "speaker": "narrator", "type": "narration",
+                    "emotion": "neutral", "text": text,
+                }]}),
+            }
+            return resp
+
+        with mock.patch.object(oa.requests, "post", side_effect=fake_post):
+            result = asyncio.run(oa.analyze_block(
+                "http://localhost:11434/api/generate", "qwen3",
+                block, "", {}, None, max_retries=0, user_settings={}))
+        self.assertEqual(calls["n"], 3)
+        self.assertFalse(result.get("_failed"))
+        self.assertTrue(result.get("_had_retry"))
+        self.assertEqual(len(result["segments"]), 2)
+        ctxs = [p["options"]["num_ctx"] for p in payloads]
+        self.assertEqual(len(set(ctxs)), 1, ctxs)
+
+
+class TestSplitIntoBlocksOrder(unittest.TestCase):
+    def test_long_sentence_does_not_jump_before_earlier_text(self):
+        text = "Primeira frase. " + ("palavra " * 30) + "Fim da frase."
+        blocks = split_into_blocks(text, max_chars=50)
+        self.assertTrue(all(len(b) <= 50 for b in blocks), blocks)
+        joined = " ".join(blocks)
+        self.assertLess(joined.find("Primeira frase."),
+                        joined.find("palavra"), joined)
+
+
+class TestPreviewSpeedClamp(unittest.TestCase):
+    def test_preview_speed_uses_engine_limits(self):
+        from config.settings import TTS_PACE_MAX, TTS_PACE_MIN
+        from ui.app import AudiobookApp
+        app = AudiobookApp.__new__(AudiobookApp)
+        app.ui_get_speed = lambda: TTS_PACE_MAX * 10
+        self.assertEqual(app._preview_speed(), TTS_PACE_MAX)
+        app.ui_get_speed = lambda: TTS_PACE_MIN / 10
+        self.assertEqual(app._preview_speed(), TTS_PACE_MIN)
+
+
+class _MotorLotes:
+    """Motor falso com a API de lotes do Qwen3; grava WAVs de 3 s."""
+
+    engine_id = "qwen3"
+    cache_tag = "qwen3"
+    supports_voice_design = True
+    accepts_legacy_cache = False
+    batch_max_segments = 2
+    batch_max_chars = 4000
+    model_base = object()
+    model_design = object()
+
+    def __init__(self, cache: Path):
+        self.cache = cache
+        self.lotes = []
+        self.individuais = 0
+        self.host = None
+        self.modo_falha = None
+        self.parar_no_lote = False
+
+    @staticmethod
+    def needs_base(characters):
+        return False
+
+    @staticmethod
+    def needs_voicedesign(characters):
+        return False
+
+    def release_base(self):
+        return None
+
+    def release_voicedesign(self):
+        return None
+
+    def set_book_namespace(self, namespace, sample_texts=None):
+        return self.cache
+
+    def segment_cache_path(self, index):
+        return self.cache / f"seg_{index:05d}.wav"
+
+    def is_segment_cached(self, index, text="", voice_key=""):
+        return False
+
+    def save_segment_metadata(self, *args, **kwargs):
+        return None
+
+    @staticmethod
+    def _gravar(out):
+        import numpy as np
+        import soundfile as sf
+
+        sr = 24000
+        t = np.arange(sr * 3) / sr
+        sf.write(str(out), 0.2 * np.sin(2 * np.pi * 120.0 * t), sr)
+
+    def clone_with_emotion(self, *args, **kwargs):
+        self.individuais += 1
+        out = kwargs.get("out_path") if "out_path" in kwargs else args[4]
+        self._gravar(out)
+        return True
+
+    def _resultado_lote(self, items):
+        if self.modo_falha == "excecao":
+            raise RuntimeError("lote falhou")
+        if self.modo_falha == "parcial":
+            ids = {it.get("character_id") for it in items}
+            if "a" in ids:
+                return [True] + [False] * (len(items) - 1)
+        return [True] * len(items)
+
+    def clone_batch_with_emotion(self, items):
+        self.lotes.append([dict(it) for it in items])
+        for it in items:
+            self._gravar(it["out_path"])
+        if self.parar_no_lote and self.host is not None:
+            self.host._stop_event.set()
+        return self._resultado_lote(items)
+
+    def generate_design_batch(self, items):
+        self.lotes.append([dict(it) for it in items])
+        for it in items:
+            self._gravar(it["out_path"])
+        return self._resultado_lote(items)
+
+
+class TestGeracaoEmLotesUI(unittest.TestCase):
+    """A UI agrupa os segmentos por personagem e chama o lote do motor."""
+
+    def _prepare(self, tmp, modo="clone"):
+        import threading
+
+        import numpy as np
+        import soundfile as sf
+
+        from ui import app as appmod
+
+        raiz = Path(tmp)
+        cache = raiz / "cache"
+        cache.mkdir()
+        motor = _MotorLotes(cache)
+        refs = {}
+        for cid in ("a", "b"):
+            ref = raiz / f"ref_{cid}.wav"
+            sr = 24000
+            t = np.arange(sr * 3) / sr
+            sf.write(str(ref), 0.2 * np.sin(2 * np.pi * 120.0 * t), sr)
+            refs[cid] = str(ref)
+        host = appmod.AudiobookController.__new__(appmod.AudiobookController)
+        host.segments = [
+            {"text": "Fala um da personagem A.", "character_id": "a",
+             "emotion": "neutral", "pace": 1.0},
+            {"text": "Fala um da personagem B.", "character_id": "b",
+             "emotion": "neutral", "pace": 1.0},
+            {"text": "Fala dois da personagem A.", "character_id": "a",
+             "emotion": "neutral", "pace": 1.0},
+            {"text": "Fala dois da personagem B.", "character_id": "b",
+             "emotion": "neutral", "pace": 1.0},
+        ]
+        if modo == "design":
+            host.characters = {
+                cid: {"name": f"Personagem {cid}",
+                      "description": "Voz masculina adulta.",
+                      "voice_mode": "design"}
+                for cid in ("a", "b")
+            }
+        else:
+            host.characters = {
+                cid: {"name": f"Personagem {cid}",
+                      "description": "Voz masculina adulta.",
+                      "voice_mode": "clone", "ref_audio": refs[cid]}
+                for cid in ("a", "b")
+            }
+        host.sound_events = []
+        host.user_settings = {"tts_loudness_enabled": False}
+        host._production_mode = "cinema"
+        host._gen_speed = 1.0
+        host.temp_dir = raiz
+        host.tts = motor
+        motor.host = host
+        host.model_name = "modelo"
+        host.ollama_base_url = "http://localhost:11434"
+        host._stop_event = threading.Event()
+        host._gen_sound_events = None
+        host._gen_title = "Teste"
+        host._gen_author = "Autor"
+        host._book_namespace = lambda: "teste"
+        host._pause_audio = lambda _seg: None
+        host.log = lambda *_a, **_k: None
+        host.set_progress = lambda *_a, **_k: None
+        host.characters_needing_anchors = lambda chars: ({}, 0)
+        host.captured = []
+
+        async def fake_finish(total, n_cached, failed, audio_seq,
+                              audio_entries=None):
+            host.captured.append((total, n_cached, list(failed),
+                                  list(audio_seq), list(audio_entries or [])))
+
+        host._concatenate_and_finish = fake_finish
+        return host, motor
+
+    def test_agrupa_por_personagem_e_nao_gera_um_a_um(self):
+        import asyncio
+
+        with tempfile.TemporaryDirectory() as tmp:
+            host, motor = self._prepare(tmp)
+            with mock.patch("tts.vram_manager.unload_ollama"), \
+                    mock.patch("tts.vram_manager.log_vram"):
+                asyncio.run(host._generate_audiobook())
+            self.assertEqual(motor.individuais, 0)
+            self.assertEqual(len(motor.lotes), 2)
+            for lote in motor.lotes:
+                self.assertEqual(len(lote), 2)
+                self.assertEqual(len({it["character_id"] for it in lote}), 1)
+            self.assertEqual(len(host.captured), 1)
+            total, n_cached, failed, seq, entries = host.captured[0]
+            self.assertEqual((total, n_cached, failed), (4, 0, []))
+            self.assertEqual(len(seq), 4)
+
+    def _run(self, host):
+        import asyncio
+
+        with mock.patch("tts.vram_manager.unload_ollama"), \
+                mock.patch("tts.vram_manager.log_vram"):
+            asyncio.run(host._generate_audiobook())
+
+    def test_excecao_no_lote_cai_para_individual(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            host, motor = self._prepare(tmp)
+            motor.modo_falha = "excecao"
+            self._run(host)
+            self.assertEqual(motor.individuais, 4)
+            self.assertEqual(len(motor.lotes), 2)
+            total, n_cached, failed, seq, entries = host.captured[0]
+            self.assertEqual((total, n_cached, failed), (4, 0, []))
+            self.assertEqual(len(seq), 4)
+
+    def test_falha_parcial_marca_o_segmento(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            host, motor = self._prepare(tmp)
+            motor.modo_falha = "parcial"
+            self._run(host)
+            total, n_cached, failed, seq, entries = host.captured[0]
+            self.assertEqual(failed, [2])
+            self.assertEqual(len(seq), 3)
+            self.assertEqual(motor.individuais, 0)
+            self.assertFalse(motor.segment_cache_path(2).exists())
+
+    def test_design_usa_lote_por_personagem(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            host, motor = self._prepare(tmp, modo="design")
+            self._run(host)
+            self.assertEqual(motor.individuais, 0)
+            self.assertEqual(len(motor.lotes), 2)
+            for lote in motor.lotes:
+                self.assertEqual(len(lote), 2)
+                self.assertEqual({it["emotion"] for it in lote}, {"neutral"})
+                self.assertTrue(all("description" in it for it in lote))
+            total, n_cached, failed, seq, entries = host.captured[0]
+            self.assertEqual((total, n_cached, failed), (4, 0, []))
+            self.assertEqual(len(seq), 4)
+
+    def test_paragem_durante_lotes_nao_monta(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            host, motor = self._prepare(tmp)
+            motor.parar_no_lote = True
+            self._run(host)
+            self.assertEqual(host.captured, [])
+            self.assertEqual(motor.individuais, 0)
+            self.assertTrue(motor.segment_cache_path(0).is_file())
+            self.assertTrue(motor.segment_cache_path(2).is_file())
+            self.assertFalse(motor.segment_cache_path(1).is_file())
+            self.assertFalse(motor.segment_cache_path(3).is_file())
 
 
 if __name__ == "__main__":

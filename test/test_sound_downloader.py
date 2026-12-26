@@ -247,9 +247,24 @@ class TestUiDownloadFlow(unittest.TestCase):
             def start(self):
                 self._target(*self._args)
 
-        with mock.patch.object(appmod, "download_missing", fake_download), \
-                mock.patch.object(appmod.threading, "Thread", ImmediateThread):
-            appmod.AudiobookController.start_missing_sound_download(host)
+        # Isolar de sounds/: "sad" e "rain" existem neste SoundDB temp; só
+        # "horror" e "unicorn" ficam em falta.
+        from cinema import sound_db as sound_db_module
+        with tempfile.TemporaryDirectory() as sounds_tmp:
+            sounds = Path(sounds_tmp)
+            (sounds / "music").mkdir()
+            (sounds / "music" / "sad.wav").write_bytes(b"x")
+            (sounds / "nature").mkdir()
+            (sounds / "nature" / "rain.wav").write_bytes(b"x")
+            old_db = sound_db_module._db
+            sound_db_module._db = None
+            try:
+                with mock.patch.object(sound_db_module, "SOUNDS_DIR", sounds), \
+                        mock.patch.object(appmod, "download_missing", fake_download), \
+                        mock.patch.object(appmod.threading, "Thread", ImmediateThread):
+                    appmod.AudiobookController.start_missing_sound_download(host)
+            finally:
+                sound_db_module._db = old_db
 
         self.assertEqual(calls[0][0], [("horror", "music"), ("unicorn", "sfx")])
         self.assertEqual(calls[0][1].get("limit"), 0)

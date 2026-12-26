@@ -45,6 +45,10 @@ def _case(gold, book, paragraph, prefix):
     return hits[0]
 
 
+@unittest.skipUnless(
+    GOLD_PATH.exists(),
+    "gold.json local ausente (evaluation/ está no .gitignore)",
+)
 class TestGoldFile(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -101,6 +105,10 @@ class TestGoldFile(unittest.TestCase):
             / "reports"
             / "census_tag_audit.json"
         )
+        if not path.exists():
+            self.skipTest(
+                "census_tag_audit.json local ausente (evaluation/ está no .gitignore)"
+            )
         audit = json.loads(path.read_text(encoding="utf-8"))
         self.assertEqual(audit["counts"]["cases"], 90)
         self.assertEqual(audit["counts"]["pure_tags"], 0)

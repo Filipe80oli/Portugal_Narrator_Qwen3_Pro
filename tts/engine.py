@@ -47,6 +47,13 @@ logger = logging.getLogger(__name__)
 # leitura, é um falante diferente, e repetir com a mesma temperatura repõe-na.
 TENTATIVAS_VOZ_MAX = 2
 
+# Geração em lotes por personagem (Qwen3-TTS). Um lote é uma chamada ao
+# modelo com os textos da mesma voz; o pós-processamento (validação, F0,
+# velocidade, sidecar) continua por segmento. Os limites evitam sequências
+# gigantes e picos de VRAM: 4 segmentos ou ~4000 caracteres por chamada.
+BATCH_MAX_SEGMENTS = 4
+BATCH_MAX_CHARS = 4000
+
 # ─── Âncoras de voz ──────────────────────────────────────────────────────────
 # Nome das âncoras geradas pela app: anchor_<cid>_<hash da descrição>.wav.
 # O hash no nome é o que permite saber se a âncora ainda corresponde à
@@ -115,6 +122,11 @@ class TTSEngine:
     # Motores novos desativam isto: ver is_segment_cached().
     accepts_legacy_cache = True
 
+    # Limites da geração em lotes (ver clone_batch_with_emotion /
+    # generate_design_batch).
+    batch_max_segments = BATCH_MAX_SEGMENTS
+    batch_max_chars = BATCH_MAX_CHARS
+
     def is_ready(self) -> bool:
         """True quando o motor já pode sintetizar (modelo carregado, worker vivo)."""
         return self.model_base is not None or self.model_design is not None
@@ -131,6 +143,9 @@ class TTSEngine:
         self.log         = log_fn or logger.info
         self.model_base   = None   # Base  — clonagem de voz (ICL / x-vector)
         self.model_design = None   # VoiceDesign — síntese por descrição
+        # Prompt de clonagem por personagem/referência: criado uma vez com
+        # create_voice_clone_prompt e reutilizado nos segmentos seguintes.
+        self._clone_prompts = {}
 
         # Cache por livro. O diretório plano histórico é "adotado" pelo primeiro
         # livro que correr depois desta versão (para não perder 4,7 GB de WAVs já
@@ -176,6 +191,8 @@ class TTSEngine:
         self.model_base = await asyncio.to_thread(
             self._load_model_sync, QWEN3_MODEL_BASE, 'Base'
         )
+        if hasattr(self, "_clone_prompts"):
+            self._clone_prompts.clear()
         log_vram(self.log)
         self.log('✅ Modelo Base carregado.')
 
@@ -191,6 +208,10 @@ class TTSEngine:
         self.log('✅ Modelo VoiceDesign carregado.')
 
     def release_base(self):
+        # Os prompts de clonagem pertencem ao modelo Base; saem com ele.
+        cache = getattr(self, "_clone_prompts", None)
+        if cache:
+            cache.clear()
         release_model("model_base", self, self.log)
 
     def release_voicedesign(self):
@@ -1342,6 +1363,47 @@ class TTSEngine:
     # Síntese com Retry + Validação de Qualidade (TEMPERATURA BAIXA PARA EVITAR RUÍDO)
     # ═══════════════════════════════════════════════════════════════════════════
 
+    def _get_clone_prompt(self, ref_audio: str, ref_text: str = ""):
+        """Prompt de clonagem da personagem, criado uma vez e reutilizado.
+
+        `create_voice_clone_prompt` extrai o embedding do falante (e os códigos
+        da referência, quando há transcrição) a partir do WAV. Sem cache, esse
+        trabalho era repetido em cada segmento. Devolve `(prompt_itens, chave)`
+        ou `(None, None)` quando o modelo não expõe a API (motores/fakes
+        antigos) ou quando a referência não é legível — nesse caso o chamador
+        segue pelo caminho de sempre (`ref_audio`/`ref_text`).
+        """
+        if not ref_audio or self.model_base is None:
+            return None, None
+        criar = getattr(self.model_base, "create_voice_clone_prompt", None)
+        if not callable(criar):
+            return None, None
+        try:
+            stat = Path(ref_audio).stat()
+            chave = (str(ref_audio), stat.st_mtime_ns, stat.st_size,
+                     ref_text or "")
+            cache = getattr(self, "_clone_prompts", None)
+            if cache is None:
+                cache = self._clone_prompts = {}
+            prompt = cache.get(chave)
+            if prompt is None:
+                kwargs = dict(ref_audio=ref_audio)
+                if ref_text:
+                    kwargs["ref_text"] = ref_text
+                    kwargs["x_vector_only_mode"] = False
+                else:
+                    kwargs["x_vector_only_mode"] = True
+                prompt = criar(**kwargs)
+                if not prompt:
+                    return None, None
+                if len(cache) >= 256:
+                    cache.clear()
+                cache[chave] = prompt
+            return prompt, chave
+        except Exception as exc:
+            self.log(f"   ⚠️ Prompt de clonagem indisponível: {exc}")
+            return None, None
+
     def clone_with_emotion(self, text: str, ref_audio: str|None,
                        emotion: str, pace: float, out_path: str,
                        ref_text: str="",
@@ -1394,6 +1456,8 @@ class TTSEngine:
         # vê isso, por isso o áudio errado ficaria lá para sempre. Repetir com
         # a MESMA temperatura (ver `temp` abaixo) é o que repõe a voz.
         tentativas_voz = 0
+        # Prompt da referência já extraído (reutilizado entre segmentos).
+        prompt_itens, _ = self._get_clone_prompt(ref_audio, ref_text)
 
         for attempt in range(1, TTS_MAX_RETRIES + 1):
             temp = min(
@@ -1403,7 +1467,6 @@ class TTSEngine:
                 clean = self._clean_text(text)
                 kwargs = dict(
                     text=clean,
-                    ref_audio=ref_audio,
                     language='portuguese',
                     temperature=temp,
                     top_p=0.85,
@@ -1415,11 +1478,17 @@ class TTSEngine:
                 # referência, usa-se x_vector_only_mode (clonagem só pelo
                 # embedding do falante) em vez de inventar ref_text=ANCHOR_TEXT,
                 # que corrompia a clonagem de WAVs escolhidos pelo utilizador.
-                if ref_text:
-                    kwargs["ref_text"] = ref_text
-                    kwargs["x_vector_only_mode"] = False
+                # Com o prompt da personagem já extraído (cache por referência),
+                # reutiliza-se em vez de reencodar o WAV em cada segmento.
+                if prompt_itens is not None:
+                    kwargs["voice_clone_prompt"] = prompt_itens
                 else:
-                    kwargs["x_vector_only_mode"] = True
+                    kwargs["ref_audio"] = ref_audio
+                    if ref_text:
+                        kwargs["ref_text"] = ref_text
+                        kwargs["x_vector_only_mode"] = False
+                    else:
+                        kwargs["x_vector_only_mode"] = True
 
                 wavs, sr = self.model_base.generate_voice_clone(**kwargs)
                 if not self._write_audio(wavs, sr, out_path):
@@ -1482,6 +1551,148 @@ class TTSEngine:
                 return False
 
         return False
+
+    def clone_batch_with_emotion(self, items: list[dict]) -> list[bool]:
+        """Gera vários segmentos da MESMA voz numa só chamada ao Qwen3 Base.
+
+        `items` é uma lista de dicionários com as mesmas chaves de
+        `clone_with_emotion` (text, ref_audio, emotion, pace, out_path,
+        ref_text, voice_description, cache_key, character_id, tts_voice,
+        gender). Os itens têm de partilhar a mesma referência (ref_audio e
+        ref_text); a UI agrupa por personagem.
+
+        A chamada em lote devolve um WAV por texto, na mesma ordem. Cada WAV
+        passa pelas MESMAS garantias do caminho individual: trim, validação de
+        qualidade, verificação de F0 contra a referência, velocidade e sidecar.
+        Se o lote falhar (tamanho errado, exceção, validação ou voz fora do
+        registo), o item é refeito pelo `clone_with_emotion` (que repete a voz
+        e grava `voice_check` se for preciso). Assim, a atribuição de voz nunca
+        fica pior do que na geração individual.
+        """
+        itens = list(items or [])
+        resultados = [False] * len(itens)
+        if not itens:
+            return resultados
+
+        def individual(i: int) -> None:
+            it = itens[i]
+            try:
+                resultados[i] = bool(self.clone_with_emotion(
+                    it.get("text", ""),
+                    it.get("ref_audio"),
+                    it.get("emotion", "neutral"),
+                    it.get("pace", 1.0),
+                    it.get("out_path", ""),
+                    it.get("ref_text", ""),
+                    it.get("voice_description", ""),
+                    cache_key=it.get("cache_key"),
+                    character_id=it.get("character_id", ""),
+                    tts_voice=it.get("tts_voice", ""),
+                    gender=it.get("gender", ""),
+                ))
+            except Exception as exc:
+                self.log(f"   ❌ Falha no segmento individual do lote: {exc}")
+                resultados[i] = False
+
+        if len(itens) < 2 or self.model_base is None:
+            for i in range(len(itens)):
+                individual(i)
+            return resultados
+
+        refs = {
+            (str(it.get("ref_audio") or ""), str(it.get("ref_text") or ""))
+            for it in itens
+        }
+        if len(refs) != 1 or not next(iter(refs))[0]:
+            for i in range(len(itens)):
+                individual(i)
+            return resultados
+        ref_audio, ref_text = next(iter(refs))
+
+        # Texto de âncora (ou suspeito de o ser) não é conteúdo: o caminho
+        # individual encaminha-o para VoiceDesign.
+        especiais = set()
+        for i, it in enumerate(itens):
+            texto = str(it.get("text", "")).strip()
+            if (texto == ANCHOR_TEXT.strip()
+                    or (len(texto) < 20 and "portugal" in texto.lower()
+                        and "sotaque" in texto.lower())):
+                especiais.add(i)
+                individual(i)
+        indices = [i for i in range(len(itens)) if i not in especiais]
+        if len(indices) < 2:
+            for i in indices:
+                individual(i)
+            return resultados
+
+        prompt_itens, _ = self._get_clone_prompt(ref_audio, ref_text)
+        if prompt_itens is None:
+            for i in indices:
+                individual(i)
+            return resultados
+
+        clean_texts = [self._clean_text(itens[i].get("text", ""))
+                       for i in indices]
+        wavs = None
+        sr = 24000
+        try:
+            wavs, sr = self.model_base.generate_voice_clone(
+                text=clean_texts,
+                voice_clone_prompt=prompt_itens,
+                language='portuguese',
+                temperature=0.05,
+                top_p=0.85,
+                max_new_tokens=TTS_MAX_NEW_TOKENS,
+            )
+        except Exception as exc:
+            self.log(f"   ⚠️ Lote de {len(indices)} falhou na chamada ao modelo: {exc}")
+            wavs = None
+        if not isinstance(wavs, (list, tuple)) or len(wavs) != len(indices):
+            # Modelo sem lote (fakes/antigos) ou resposta inesperada: um a um.
+            for i in indices:
+                individual(i)
+            return resultados
+
+        for pos, i in enumerate(indices):
+            it = itens[i]
+            texto = str(it.get("text", ""))
+            out_path = it.get("out_path", "")
+            if not out_path or not self._write_audio([wavs[pos]], sr, out_path):
+                individual(i)
+                continue
+            q = validate_audio(out_path, texto)
+            if not q.ok:
+                self.log(
+                    f"   ⚠️ Lote: validação falhou ({q.reason}) — "
+                    "a repetir o segmento individualmente."
+                )
+                Path(out_path).unlink(missing_ok=True)
+                individual(i)
+                continue
+            ok_voz, nota = self._voz_confere_com_referencia(out_path, ref_audio)
+            if not ok_voz:
+                self.log(
+                    f"   ⚠️ Lote: {nota} — a repetir o segmento individualmente."
+                )
+                Path(out_path).unlink(missing_ok=True)
+                individual(i)
+                continue
+            self._apply_pace(out_path, it.get("pace", 1.0))
+            voice_key = it.get("cache_key") or (
+                f"clone|{Path(ref_audio).name}|{it.get('voice_description', '')}"
+                f"|{float(it.get('pace', 1.0)):.2f}"
+            )
+            self._write_cache_meta(
+                out_path, texto, voice_key,
+                {"mode": "clone", "emotion": it.get("emotion", "neutral")},
+            )
+            resultados[i] = True
+
+        self.log(
+            f"   🧩 Lote: {sum(1 for r in resultados if r)}/{len(itens)} "
+            "segmento(s) concluído(s)."
+        )
+        return resultados
 
     def generate_clone(self, text: str, ref_audio: str, out_path: str,
                        ref_text: str = "", pace: float = 1.0,
@@ -1570,6 +1781,114 @@ class TTSEngine:
 
         return False
 
+    def generate_design_batch(self, items: list[dict]) -> list[bool]:
+        """Gera vários segmentos com o MESMO prompt de VoiceDesign numa chamada.
+
+        `items` tem as chaves de `generate_design` (text, description, emotion,
+        out_path, pace, cache_key, gender). Todos os itens do lote têm de
+        partilhar descrição, emoção e género: é isso que garante o mesmo
+        `instruct`, temperatura, top_p e pitch. O pós-processamento e a
+        validação são feitos por segmento; em falha, o item é refeito pelo
+        `generate_design` individual (com retry e temperatura escalonada).
+        """
+        itens = list(items or [])
+        resultados = [False] * len(itens)
+        if not itens:
+            return resultados
+
+        def individual(i: int) -> None:
+            it = itens[i]
+            try:
+                resultados[i] = bool(self.generate_design(
+                    it.get("text", ""),
+                    it.get("description", ""),
+                    it.get("emotion", "neutral"),
+                    it.get("out_path", ""),
+                    pace=it.get("pace", 1.0),
+                    cache_key=it.get("cache_key"),
+                    gender=it.get("gender", ""),
+                ))
+            except Exception as exc:
+                self.log(f"   ❌ Falha no segmento individual do lote: {exc}")
+                resultados[i] = False
+
+        if len(itens) < 2 or self.model_design is None:
+            for i in range(len(itens)):
+                individual(i)
+            return resultados
+
+        chaves = {
+            (str(it.get("description") or ""),
+             str(it.get("emotion", "neutral")),
+             str(it.get("gender") or ""))
+            for it in itens
+        }
+        if len(chaves) != 1:
+            for i in range(len(itens)):
+                individual(i)
+            return resultados
+        description, emotion, gender = next(iter(chaves))
+        prompt, temp, top_p, pitch_semitones = self._build_voice_prompt(
+            description, emotion, gender,
+        )
+        textos = [str(it.get("text", "")) for it in itens]
+        wavs = None
+        sr = 24000
+        try:
+            wavs, sr = self.model_design.generate_voice_design(
+                text=textos,
+                instruct=prompt,
+                language='portuguese',
+                temperature=temp,
+                top_p=top_p,
+                max_new_tokens=TTS_MAX_NEW_TOKENS,
+            )
+        except Exception as exc:
+            self.log(f"   ⚠️ Lote VoiceDesign de {len(itens)} falhou: {exc}")
+            wavs = None
+        if not isinstance(wavs, (list, tuple)) or len(wavs) != len(itens):
+            for i in range(len(itens)):
+                individual(i)
+            return resultados
+
+        for i, it in enumerate(itens):
+            texto = str(it.get("text", ""))
+            out_path = it.get("out_path", "")
+            if not out_path or not self._write_audio([wavs[i]], sr, out_path):
+                individual(i)
+                continue
+            if pitch_semitones > 0:
+                shifted_path = out_path + ".shifted.wav"
+                if self._pitch_shift(out_path, shifted_path,
+                                     semitones=pitch_semitones):
+                    shutil.move(shifted_path, out_path)
+                else:
+                    self.log("   ⚠️ Pitch shift falhou, a usar áudio original")
+            q = validate_audio(out_path, texto)
+            if not q.ok:
+                self.log(
+                    f"   ⚠️ Lote VoiceDesign: validação falhou ({q.reason}) — "
+                    "a repetir o segmento individualmente."
+                )
+                Path(out_path).unlink(missing_ok=True)
+                individual(i)
+                continue
+            self._apply_pace(out_path, it.get("pace", 1.0))
+            voice_key = it.get("cache_key") or (
+                f"design|{description}|{emotion}"
+                f"|{float(it.get('pace', 1.0)):.2f}"
+            )
+            self._write_cache_meta(
+                out_path, texto, voice_key,
+                {"mode": "design", "emotion": emotion},
+            )
+            resultados[i] = True
+
+        self.log(
+            f"   🧩 Lote VoiceDesign: {sum(1 for r in resultados if r)}/"
+            f"{len(itens)} segmento(s) concluído(s)."
+        )
+        return resultados
 
     # --- FUNÇÕES AUXILIARES ---
 

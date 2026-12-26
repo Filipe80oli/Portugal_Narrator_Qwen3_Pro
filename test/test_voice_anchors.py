@@ -506,6 +506,10 @@ class TestPreviewDoBanco(_BancoTemporario):
                            log_fn=lambda _m: None)
         engine._namespace = "livro"
         engine.is_ready = lambda: True
+        # O preview usa generate_clone/_desenhar (mocks); marcar os modelos como
+        # presentes evita carregar o Qwen3-TTS real (e depender de torch/qwen_tts).
+        engine.model_base = object()
+        engine.model_design = object()
         engine.generate_clone = self._clonar
         engine.generate_design = self._desenhar
         self.engine = engine

@@ -225,5 +225,306 @@ class TestFerramentaDeVerificacao(unittest.TestCase):
             self.assertEqual(analisar_pasta(pasta, banco={}), [])
 
 
+class _ModeloLote:
+    """Modelo falso com a API real: prompt reutilizável e geração em lote."""
+
+    def __init__(self, tons_lote=None, tons_individuais=None):
+        self.tons_lote = dict(tons_lote or {})
+        self.tons_individuais = list(tons_individuais or [])
+        self.prompts_criados = 0
+        self.chamadas = []
+        self.design_chamadas = []
+
+    def create_voice_clone_prompt(self, **kwargs):
+        self.prompts_criados += 1
+        return [object()]
+
+    def generate_voice_clone(self, **kwargs):
+        self.chamadas.append(kwargs)
+        texto = kwargs.get("text")
+        if isinstance(texto, list):
+            return [
+                _tom(self.tons_lote.get(t, 120.0), 3.0) for t in texto
+            ], 24000
+        if self.tons_individuais:
+            freq = self.tons_individuais.pop(0)
+        else:
+            freq = self.tons_lote.get(texto, 120.0)
+        return [_tom(freq, 3.0)], 24000
+
+    def generate_voice_design(self, **kwargs):
+        self.design_chamadas.append(kwargs)
+        texto = kwargs.get("text")
+        n = len(texto) if isinstance(texto, list) else 1
+        return [_tom(140.0, 3.0) for _ in range(n)], 24000
+
+
+class _ModeloLoteCurto(_ModeloLote):
+    """Devolve sempre um só WAV (como um modelo sem lote)."""
+
+    def generate_voice_clone(self, **kwargs):
+        self.chamadas.append(kwargs)
+        return [_tom(120.0, 3.0)], 24000
+
+
+def _item_clone(texto, saida, chave, ref, **extra):
+    item = {
+        "text": texto, "ref_audio": str(ref), "emotion": "neutral",
+        "pace": 1.0, "out_path": str(saida), "ref_text": "",
+        "voice_description": "Voz masculina adulta.", "cache_key": chave,
+        "character_id": "cid", "tts_voice": "", "gender": "male",
+    }
+    item.update(extra)
+    return item
+
+
+class TestPromptDeClonagemReutilizado(unittest.TestCase):
+    def test_prompt_criado_uma_vez_e_reutilizado(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            pasta = Path(tmp)
+            ref = pasta / "ref_120.wav"
+            _gravar(ref, _tom(120.0, 4.0))
+            modelo = _ModeloLote()
+            engine = TTSEngine(temp_dir=pasta)
+            engine.model_base = modelo
+            textos = [
+                "Um texto de teste suficientemente longo para validar.",
+                "Outro texto de teste suficientemente longo para validar.",
+            ]
+            for k, texto in enumerate(textos):
+                ok = engine.clone_with_emotion(
+                    texto, str(ref), "neutral", 1.0,
+                    str(pasta / f"saida_{k}.wav"), cache_key=f"k|{k}",
+                )
+                self.assertTrue(ok)
+            self.assertEqual(modelo.prompts_criados, 1)
+            self.assertEqual(len(modelo.chamadas), 2)
+            for chamada in modelo.chamadas:
+                self.assertIn("voice_clone_prompt", chamada)
+                self.assertNotIn("ref_audio", chamada)
+
+
+class TestLoteDeClone(unittest.TestCase):
+    TEXTOS = [
+        "Primeiro texto do lote, suficientemente longo.",
+        "Segundo texto do lote, suficientemente longo.",
+        "Terceiro texto do lote, suficientemente longo.",
+    ]
+
+    def _motor(self, tmp, modelo):
+        pasta = Path(tmp)
+        ref = pasta / "ref_120.wav"
+        _gravar(ref, _tom(120.0, 4.0))
+        engine = TTSEngine(temp_dir=pasta)
+        engine.model_base = modelo
+        return engine, ref, pasta
+
+    def test_uma_chamada_por_lote_e_ordem_dos_wavs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            modelo = _ModeloLote(tons_lote={
+                self.TEXTOS[0]: 120.0,
+                self.TEXTOS[1]: 126.0,
+                self.TEXTOS[2]: 114.0,
+            })
+            engine, ref, pasta = self._motor(tmp, modelo)
+            itens = [
+                _item_clone(t, pasta / f"saida_{k}.wav", f"k|{k}", ref)
+                for k, t in enumerate(self.TEXTOS)
+            ]
+            resultados = engine.clone_batch_with_emotion(itens)
+            self.assertEqual(resultados, [True, True, True])
+            self.assertEqual(len(modelo.chamadas), 1)
+            self.assertEqual(modelo.prompts_criados, 1)
+            chamada = modelo.chamadas[0]
+            self.assertEqual(chamada["text"], self.TEXTOS)
+            self.assertIn("voice_clone_prompt", chamada)
+            self.assertEqual(chamada["temperature"], 0.05)
+            for k, esperado in enumerate((120.0, 126.0, 114.0)):
+                saida = pasta / f"saida_{k}.wav"
+                self.assertTrue(saida.is_file())
+                self.assertAlmostEqual(
+                    voice_guard.f0_do_ficheiro(saida), esperado, delta=5.0
+                )
+                meta = json.loads(
+                    (pasta / f"saida_{k}.meta.json").read_text(encoding="utf-8")
+                )
+                self.assertEqual(meta["mode"], "clone")
+                self.assertEqual(meta["voice_key"], f"k|{k}")
+
+    def test_voz_trocada_no_lote_e_refeita_individualmente(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            modelo = _ModeloLote(
+                tons_lote={self.TEXTOS[0]: 120.0, self.TEXTOS[1]: 210.0,
+                           self.TEXTOS[2]: 122.0},
+                tons_individuais=[121.0],
+            )
+            engine, ref, pasta = self._motor(tmp, modelo)
+            itens = [
+                _item_clone(t, pasta / f"saida_{k}.wav", f"k|{k}", ref)
+                for k, t in enumerate(self.TEXTOS)
+            ]
+            resultados = engine.clone_batch_with_emotion(itens)
+            self.assertEqual(resultados, [True, True, True])
+            # 1 chamada em lote + 1 repetição individual do segmento trocado
+            self.assertEqual(len(modelo.chamadas), 2)
+            self.assertIsInstance(modelo.chamadas[0]["text"], list)
+            self.assertIsInstance(modelo.chamadas[1]["text"], str)
+            self.assertAlmostEqual(
+                voice_guard.f0_do_ficheiro(pasta / "saida_1.wav"), 121.0,
+                delta=5.0,
+            )
+            meta = json.loads(
+                (pasta / "saida_1.meta.json").read_text(encoding="utf-8")
+            )
+            self.assertNotIn("voice_check", meta)
+            self.assertEqual(modelo.prompts_criados, 1)
+
+    def test_resposta_curta_do_lote_cai_para_individual(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            modelo = _ModeloLoteCurto()
+            engine, ref, pasta = self._motor(tmp, modelo)
+            itens = [
+                _item_clone(self.TEXTOS[0], pasta / "a.wav", "k|0", ref),
+                _item_clone(self.TEXTOS[1], pasta / "b.wav", "k|1", ref),
+            ]
+            resultados = engine.clone_batch_with_emotion(itens)
+            self.assertEqual(resultados, [True, True])
+            # 1 tentativa em lote + 1 chamada individual por segmento
+            self.assertEqual(len(modelo.chamadas), 3)
+            self.assertEqual(modelo.prompts_criados, 1)
+            self.assertIsInstance(modelo.chamadas[0]["text"], list)
+            for chamada in modelo.chamadas[1:]:
+                self.assertIsInstance(chamada["text"], str)
+                self.assertIn("voice_clone_prompt", chamada)
+
+
+class TestLoteDeDesign(unittest.TestCase):
+    def test_uma_chamada_para_o_mesmo_prompt(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            pasta = Path(tmp)
+            modelo = _ModeloLote()
+            engine = TTSEngine(temp_dir=pasta)
+            engine.model_design = modelo
+            descricao = "Voz masculina adulta, português de Portugal."
+            itens = [
+                {"text": "Primeiro texto do lote, suficientemente longo.",
+                 "description": descricao, "emotion": "neutral", "pace": 1.0,
+                 "out_path": str(pasta / "d0.wav"), "cache_key": "d|0",
+                 "gender": "male"},
+                {"text": "Segundo texto do lote, suficientemente longo.",
+                 "description": descricao, "emotion": "neutral", "pace": 1.0,
+                 "out_path": str(pasta / "d1.wav"), "cache_key": "d|1",
+                 "gender": "male"},
+            ]
+            resultados = engine.generate_design_batch(itens)
+            self.assertEqual(resultados, [True, True])
+            self.assertEqual(len(modelo.design_chamadas), 1)
+            chamada = modelo.design_chamadas[0]
+            self.assertIsInstance(chamada["text"], list)
+            self.assertEqual(len(chamada["text"]), 2)
+            for k in range(2):
+                self.assertTrue((pasta / f"d{k}.wav").is_file())
+                meta = json.loads(
+                    (pasta / f"d{k}.meta.json").read_text(encoding="utf-8")
+                )
+                self.assertEqual(meta["mode"], "design")
+                self.assertEqual(meta["voice_key"], f"d|{k}")
+
+
+class _ModeloSemPrompt(_ModeloLote):
+    """Modelo cujo create_voice_clone_prompt falha."""
+
+    def create_voice_clone_prompt(self, **kwargs):
+        raise RuntimeError("prompt indisponível")
+
+
+class _ModeloDesignFalha(_ModeloLote):
+    """Primeiro item do lote sai curto (validação falha); individual sai bem."""
+
+    def generate_voice_design(self, **kwargs):
+        self.design_chamadas.append(kwargs)
+        texto = kwargs.get("text")
+        if isinstance(texto, list):
+            return [_tom(140.0, 0.2), _tom(140.0, 3.0)], 24000
+        return [_tom(140.0, 3.0)], 24000
+
+
+class TestFallbackDoPrompt(unittest.TestCase):
+    def _motor(self, tmp, modelo):
+        pasta = Path(tmp)
+        ref = pasta / "ref_120.wav"
+        _gravar(ref, _tom(120.0, 4.0))
+        engine = TTSEngine(temp_dir=pasta)
+        engine.model_base = modelo
+        return engine, ref, pasta
+
+    def test_falha_no_prompt_usa_o_caminho_antigo(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            modelo = _ModeloSemPrompt()
+            engine, ref, pasta = self._motor(tmp, modelo)
+            ok = engine.clone_with_emotion(
+                "Um texto de teste suficientemente longo.", str(ref),
+                "neutral", 1.0, str(pasta / "a.wav"), cache_key="k|0",
+            )
+            self.assertTrue(ok)
+            self.assertEqual(len(modelo.chamadas), 1)
+            self.assertNotIn("voice_clone_prompt", modelo.chamadas[0])
+            self.assertIn("ref_audio", modelo.chamadas[0])
+
+    def test_prompt_com_ref_text_usa_icl(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            modelo = _ModeloLote()
+            prompts = []
+            original = modelo.create_voice_clone_prompt
+
+            def criar(**kwargs):
+                prompts.append(kwargs)
+                return original(**kwargs)
+
+            modelo.create_voice_clone_prompt = criar
+            engine, ref, pasta = self._motor(tmp, modelo)
+            ok = engine.clone_with_emotion(
+                "Um texto de teste suficientemente longo.", str(ref),
+                "neutral", 1.0, str(pasta / "a.wav"),
+                ref_text="Uma transcrição da referência.", cache_key="k|0",
+            )
+            self.assertTrue(ok)
+            self.assertEqual(len(prompts), 1)
+            self.assertEqual(prompts[0]["ref_text"],
+                             "Uma transcrição da referência.")
+            self.assertFalse(prompts[0]["x_vector_only_mode"])
+            self.assertIn("voice_clone_prompt", modelo.chamadas[0])
+            self.assertNotIn("ref_audio", modelo.chamadas[0])
+
+
+class TestLoteDeDesignFallback(unittest.TestCase):
+    def test_item_invalido_no_lote_e_refeito_individualmente(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            pasta = Path(tmp)
+            modelo = _ModeloDesignFalha()
+            engine = TTSEngine(temp_dir=pasta)
+            engine.model_design = modelo
+            descricao = "Voz masculina adulta, português de Portugal."
+            itens = [
+                {"text": "Primeiro texto do lote, suficientemente longo.",
+                 "description": descricao, "emotion": "neutral", "pace": 1.0,
+                 "out_path": str(pasta / "d0.wav"), "cache_key": "d|0",
+                 "gender": "male"},
+                {"text": "Segundo texto do lote, suficientemente longo.",
+                 "description": descricao, "emotion": "neutral", "pace": 1.0,
+                 "out_path": str(pasta / "d1.wav"), "cache_key": "d|1",
+                 "gender": "male"},
+            ]
+            resultados = engine.generate_design_batch(itens)
+            self.assertEqual(resultados, [True, True])
+            # 1 chamada em lote + 1 repetição individual do item inválido
+            self.assertEqual(len(modelo.design_chamadas), 2)
+            self.assertIsInstance(modelo.design_chamadas[0]["text"], list)
+            self.assertIsInstance(modelo.design_chamadas[1]["text"], str)
+            self.assertEqual(modelo.design_chamadas[1]["text"], itens[0]["text"])
+            for k in range(2):
+                self.assertTrue((pasta / f"d{k}.wav").is_file())
+
+
 if __name__ == "__main__":
     unittest.main()

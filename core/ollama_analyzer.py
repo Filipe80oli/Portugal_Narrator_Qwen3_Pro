@@ -228,7 +228,7 @@ EMOTION_MAP = {
     "encouraging": "calm", "convencido": "calm", "cooperativo": "calm",
     "cooperative": "calm", "diretivo": "calm", "directive": "calm",
     "calm_and_directive": "calm", "sereno": "calm", "confortante": "calm",
-    "segura": "calm", "seguro": "calm", "aceitação": "calm",
+    "segura": "calm", "seguro": "calm",
     "tense": "tense", "tenso": "tense", "tensa": "tense", "tensão": "tense",
     "preocupado": "tense", "preocupada": "tense", "ansioso": "tense",
     "ansiosa": "tense", "anxious": "tense", "ansiedade": "tense",
@@ -274,7 +274,7 @@ EMOTION_MAP = {
     "arrependido": "sad", "regretful": "sad", "arrependimento": "sad",
     "desapontado": "sad", "disappointed": "sad", "desapontamento": "sad",
     "cansado": "sad", "tired": "sad", "desolado": "sad", "desolate": "sad",
-    "resignado": "sad", "resigned": "sad", "medo": "sad", "solidão": "sad",
+    "resignado": "sad", "resigned": "sad", "solidão": "sad",
     "lonely": "sad", "devastado": "sad", "aceitação": "sad",
     "angry": "angry", "zangado": "angry", "irritado": "angry",
     "irritada": "angry", "irritated": "angry", "annoyed": "angry",
@@ -382,6 +382,12 @@ def split_into_blocks(text: str, max_chars: int = MAX_BLOCK_SIZE) -> List[str]:
                 current_block = ""
             sentences = re.split(r'(?<=[.!?…])\s+', para)
             for sentence in sentences:
+                # A frase longa vai ser cortada em pedaços: o texto que já
+                # está em current_block é anterior a ela e tem de sair primeiro
+                # (sem isto, "Primeira frase." acabava depois dos pedaços).
+                if len(sentence) > max_chars and current_block:
+                    blocks.append(current_block)
+                    current_block = ""
                 # Uma única frase maior que o bloco (ex: discurso sem pontos)
                 # é cortada por palavras, para nunca exceder max_chars.
                 while len(sentence) > max_chars:
@@ -1255,6 +1261,25 @@ def _source_coverage(segments: List[Dict[str, Any]], source_text: str) -> float:
     return len(source & found) / len(source)
 
 
+def _split_text_in_half(text: str) -> tuple[str, str]:
+    """Divide o texto em duas metades, numa fronteira natural perto do meio."""
+    mid = len(text) // 2
+    window_start = max(1, mid - 400)
+    window_end = min(len(text) - 1, mid + 400)
+    for sep in ("\n\n", ". ", "! ", "? ", "… ", "; ", ", ", " "):
+        idx = text.rfind(sep, window_start, window_end)
+        if idx != -1:
+            cut = idx + len(sep)
+            left = text[:cut].strip()
+            right = text[cut:].strip()
+            if left and right:
+                return left, right
+    cut = text.rfind(" ", 0, mid)
+    if cut <= 0:
+        cut = mid
+    return text[:cut].strip(), text[cut:].strip()
+
+
 async def analyze_block(
     ollama_url: str,
     model_name: str,
@@ -1263,7 +1288,9 @@ async def analyze_block(
     known_chars: Dict[str, Any],
     aliases: Optional[Dict[str, List[str]]] = None,
     max_retries: int = 2,
-    user_settings: Optional[Dict[str, Any]] = None
+    user_settings: Optional[Dict[str, Any]] = None,
+    _depth: int = 0,
+    _num_ctx: Optional[int] = None,
 ) -> Optional[Dict[str, Any]]:
     """
     Envia um bloco ao Ollama e retorna uma lista de segmentos finos,
@@ -1319,6 +1346,10 @@ async def analyze_block(
     user_num_ctx     = user_settings.get("ollama_num_ctx",     0) if user_settings else 0
     if user_num_ctx and user_num_ctx > 0:
         num_ctx = min(int(user_num_ctx), OLLAMA_MAX_NUM_CTX)
+    # As metades de um bloco dividido por timeout usam o mesmo num_ctx do
+    # bloco original: mudar de contexto obriga o Ollama a recarregar o modelo.
+    if _num_ctx is not None:
+        num_ctx = int(_num_ctx)
 
     # O output nunca pode ocupar o contexto todo: se num_predict + prompt
     # exceder num_ctx, o Ollama corta a geração a meio e o JSON vem truncado
@@ -1342,6 +1373,43 @@ async def analyze_block(
         f"analyze_block: {text_length} chars → "
         f"num_ctx={num_ctx}, num_predict={num_predict}, timeout={timeout}s"
     )
+
+    async def _try_halves() -> Optional[Dict[str, Any]]:
+        """Em falha final, divide o bloco em duas metades (só no bloco original).
+
+        As metades usam o MESMO num_ctx do bloco original: mudar de contexto
+        obriga o Ollama a recarregar o modelo e pode passar parte para a CPU.
+        """
+        if _depth != 0 or len(text) < 600:
+            return None
+        left, right = _split_text_in_half(text)
+        if not left or not right:
+            return None
+        logger.warning(
+            f"Bloco de {text_length} chars falhou; a dividir em "
+            f"{len(left)} + {len(right)} chars (num_ctx={num_ctx} fixo)."
+        )
+        left_result = await analyze_block(
+            ollama_url, model_name, left, context, known_chars,
+            aliases, max_retries=0, user_settings=user_settings,
+            _depth=1, _num_ctx=num_ctx,
+        )
+        right_result = await analyze_block(
+            ollama_url, model_name, right, left[-500:], known_chars,
+            aliases, max_retries=0, user_settings=user_settings,
+            _depth=1, _num_ctx=num_ctx,
+        )
+        half_segments = []
+        half_failed = False
+        for half in (left_result, right_result):
+            if isinstance(half, dict):
+                half_segments.extend(half.get("segments", []) or [])
+                if half.get("_failed"):
+                    half_failed = True
+            else:
+                half_failed = True
+        return {"segments": half_segments, "_had_retry": True,
+                "_failed": half_failed}
 
     # ═══════════════════════════════════════════════════════════════════════════
     # NOVO PROMPT — Segmentação fina ao nível do discurso
@@ -1420,7 +1488,32 @@ Emoções permitidas: neutral, calm, tense, joyful, sad, angry, fearful, whisper
     json_schema = {
         "type": "object",
         "properties": {
-            "segments": {"type": "array"}
+            "segments": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "speaker": {"type": "string"},
+                        "type": {
+                            "type": "string",
+                            "enum": [
+                                "narration", "dialogue", "dialogue_tag",
+                                "thought", "letter",
+                            ],
+                        },
+                        "emotion": {
+                            "type": "string",
+                            "enum": [
+                                "neutral", "calm", "tense", "joyful",
+                                "sad", "angry", "fearful", "whisper",
+                            ],
+                        },
+                        "text": {"type": "string"},
+                        "scene_break": {"type": "boolean"},
+                    },
+                    "required": ["speaker", "type", "emotion", "text"],
+                },
+            }
         },
         "required": ["segments"]
     }
@@ -1456,7 +1549,9 @@ Emoções permitidas: neutral, calm, tense, joyful, sad, angry, fearful, whisper
 
             r = await asyncio.to_thread(_make_request)
             r.raise_for_status()
-            raw = r.json().get('response', '').strip()
+            payload = r.json()
+            raw = payload.get('response', '').strip()
+            truncated_by_length = payload.get("done_reason") == "length"
 
             # Limpeza
             raw = raw.replace('```json', '').replace('```', '').strip()
@@ -1472,7 +1567,13 @@ Emoções permitidas: neutral, calm, tense, joyful, sad, angry, fearful, whisper
             open_brackets = raw.count('[')
             close_brackets = raw.count(']')
 
-            is_truncated = False
+            is_truncated = truncated_by_length
+            if truncated_by_length:
+                had_retry = True
+                logger.warning(
+                    "Resposta cortada pelo limite de tokens (done_reason=length); "
+                    f"tamanho={len(raw)} chars"
+                )
             if open_braces > close_braces or open_brackets > close_brackets:
                 is_truncated = True
                 had_retry = True
@@ -1504,8 +1605,11 @@ Emoções permitidas: neutral, calm, tense, joyful, sad, angry, fearful, whisper
                         f"{max_retries + 1} tentativas; a devolver "
                         f"{len(best_segments or [])} segmentos parciais."
                     )
+                    split = await _try_halves()
+                    if split is not None:
+                        return split
                     return {"segments": best_segments or [],
-                            "_had_retry": True}
+                            "_had_retry": True, "_failed": True}
 
                 normalized_segments = []
                 for seg in result["segments"]:
@@ -1561,6 +1665,27 @@ Emoções permitidas: neutral, calm, tense, joyful, sad, angry, fearful, whisper
                 normalized_segments = order_segments_by_source(
                     normalized_segments, text)
 
+                # Resposta sem segmentos para um bloco com texto é perda de
+                # texto, mesmo quando o texto é curto (o atalho de cobertura
+                # devolvia 1.0 para <12 palavras distintas e escondia isto).
+                if not normalized_segments and text.strip():
+                    had_retry = True
+                    if attempt < max_retries:
+                        logger.warning(
+                            f"Bloco de {text_length} chars: resposta sem segmentos "
+                            f"válidos; a repetir (tentativa {attempt + 2}/{max_retries + 1})"
+                        )
+                        continue
+                    logger.warning(
+                        f"Bloco de {text_length} chars: resposta sem segmentos "
+                        f"válidos após {max_retries + 1} tentativas; a marcar como falhado."
+                    )
+                    split = await _try_halves()
+                    if split is not None:
+                        return split
+                    return {"segments": best_segments or [],
+                            "_had_retry": True, "_failed": True}
+
                 # Texto perdido não pode passar em silêncio: se os segmentos
                 # não cobrem o bloco, repetir; na última tentativa devolver a
                 # melhor resposta e marcar `_had_retry` para o app avisar.
@@ -1582,8 +1707,12 @@ Emoções permitidas: neutral, calm, tense, joyful, sad, angry, fearful, whisper
                         f"{coverage * 100:.0f}% após {max_retries + 1} "
                         f"tentativas; a devolver o resultado parcial."
                     )
+                    split = await _try_halves()
+                    if split is not None:
+                        return split
                     result["segments"] = best_segments
                     result["_had_retry"] = True
+                    result["_failed"] = True
                     return result
 
                 result["segments"] = normalized_segments
@@ -1594,36 +1723,57 @@ Emoções permitidas: neutral, calm, tense, joyful, sad, angry, fearful, whisper
                 logger.warning(f"JSON inválido (tentativa {attempt+1}/{max_retries+1}): {e}")
                 had_retry = True
                 if attempt < max_retries:
-                    num_predict = min(num_predict * 2, 131072)
-                    num_ctx = min(num_ctx * 2, 65536)
-                    logger.warning(f"A aumentar num_predict para {num_predict} e num_ctx para {num_ctx} e a tentar novamente")
+                    # num_ctx fica fixo: mudá-lo obriga o Ollama a recarregar
+                    # o modelo. Só o espaço de resposta pode crescer.
+                    num_predict = min(
+                        num_predict * 2,
+                        max(1024, num_ctx - estimated_prompt_tokens - 256),
+                    )
+                    logger.warning(
+                        f"A aumentar num_predict para {num_predict} "
+                        f"(num_ctx fixo em {num_ctx}) e a tentar novamente"
+                    )
                     continue
-                return {"segments": best_segments or [], "_had_retry": True}
+                split = await _try_halves()
+                if split is not None:
+                    return split
+                return {"segments": best_segments or [],
+                        "_had_retry": True, "_failed": True}
 
         except requests.exceptions.Timeout:
             had_retry = True
             if attempt < max_retries:
                 logger.warning(f"Timeout ({text_length} chars), tentativa {attempt + 1}/{max_retries + 1}")
-                num_ctx = min(num_ctx * 2, 65536)
-                num_predict = min(num_predict * 2, num_ctx - 2048)
-                if num_ctx <= 8192:
-                    timeout = small
-                elif num_ctx <= 16384:
-                    timeout = medium
-                else:
-                    timeout = large
-                logger.warning(f"A tentar novamente: num_ctx={num_ctx}, num_predict={num_predict}, timeout={timeout}s")
+                # O num_ctx não muda: 16384 → 32768 → 65536 obrigava o Ollama
+                # a recarregar o modelo (e a passar parte dele para a CPU).
+                # Aumenta-se só o tempo de espera e o espaço de resposta.
+                timeout = int(timeout * 1.5) + 1
+                num_predict = min(
+                    num_predict * 2,
+                    max(1024, num_ctx - estimated_prompt_tokens - 256),
+                )
+                logger.warning(
+                    f"A tentar novamente: num_ctx={num_ctx} (fixo), "
+                    f"num_predict={num_predict}, timeout={timeout}s"
+                )
                 continue
-            return {"segments": best_segments or [], "_had_retry": True}
+            # Timeout final: em vez de aumentar o contexto, dividir o bloco
+            # em duas metades e analisá-las com o mesmo num_ctx.
+            split = await _try_halves()
+            if split is not None:
+                return split
+            return {"segments": best_segments or [],
+                    "_had_retry": True, "_failed": True}
 
         except Exception as e:
             logger.warning(f"Erro Ollama: {e}")
             had_retry = True
             if attempt < max_retries:
                 continue
-            return {"segments": best_segments or [], "_had_retry": True}
+            return {"segments": best_segments or [],
+                    "_had_retry": True, "_failed": True}
 
-    return {"segments": best_segments or [], "_had_retry": True}
+    return {"segments": best_segments or [], "_had_retry": True, "_failed": True}
 
 
 # ═══════════════════════════════════════════════════════════════════════════

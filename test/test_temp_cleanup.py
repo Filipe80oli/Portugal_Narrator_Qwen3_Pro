@@ -322,5 +322,101 @@ class TestCleanupAfterExport(unittest.TestCase):
             self.assertTrue(segment.exists())
 
 
+class TestExportComFalhas(unittest.TestCase):
+    def _host(self, temp_dir, messages, confirm, warnings):
+        class Host:
+            characters = {}
+            segments = [{"text": "a"}]
+            sound_events = []
+            _gen_sound_events = None
+            _production_mode = "narrator"
+            _gen_title = "Incompleto"
+            _gen_author = "Autor"
+            cover_path = ""
+
+            def __init__(self):
+                self.temp_dir = temp_dir
+
+            def _chapter_titles_for_export(self):
+                return None
+
+            def log(self, message):
+                messages.append(message)
+
+            def ui_after(self, _ms, fn):
+                fn()
+
+            def ui_show_info(self, title, message):
+                messages.append(f"INFO {title}: {message}")
+
+            def ui_show_warning(self, title, message):
+                warnings.append(f"{title}: {message}")
+
+            def ui_ask_yes_no(self, title, message):
+                messages.append(f"ASK {title}: {message}")
+                return confirm
+
+        return Host()
+
+    def test_question_before_export_and_cache_kept_when_refused(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            temp_dir = root / "temp_audio_chunks"
+            temp_dir.mkdir()
+            output = root / "output"
+            output.mkdir()
+            segment = temp_dir / "seg_00000.wav"
+            segment.write_bytes(b"voice")
+            messages, warnings = [], []
+            host = self._host(temp_dir, messages, False, warnings)
+            with mock.patch.object(appmod, "OUTPUT_DIR", output), \
+                    mock.patch.object(appmod, "create_m4b",
+                                      lambda *a, **k: self.fail(
+                                          "não devia exportar sem confirmação")):
+                asyncio.run(appmod.AudiobookController._concatenate_and_finish(
+                    host, 1, 0, [0], [str(segment)], [],
+                ))
+            self.assertTrue(segment.exists())
+            self.assertTrue(any("ASK" in m for m in messages))
+            self.assertTrue(any("cancelada" in m for m in messages))
+            self.assertFalse((output / "Incompleto.m4b").exists())
+            self.assertEqual(warnings, [])
+
+    def test_accept_export_keeps_cache_and_warns(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            temp_dir = root / "temp_audio_chunks"
+            temp_dir.mkdir()
+            output = root / "output"
+            output.mkdir()
+            segment = temp_dir / "seg_00000.wav"
+            segment.write_bytes(b"voice")
+            messages, warnings = [], []
+            cleanup_called = []
+            host = self._host(temp_dir, messages, True, warnings)
+
+            def fake_create_m4b(files, title, author, cover, log_fn,
+                                timeline=None, **_kwargs):
+                (output / f"{title}.m4b").write_bytes(b"m4b")
+                return True
+
+            def fake_cleanup():
+                cleanup_called.append(True)
+                return {"files": 1}
+
+            host._cleanup_temp_after_export = fake_cleanup
+            with mock.patch.object(appmod, "OUTPUT_DIR", output), \
+                    mock.patch.object(appmod, "create_m4b", fake_create_m4b):
+                asyncio.run(appmod.AudiobookController._concatenate_and_finish(
+                    host, 1, 0, [0], [str(segment)], [],
+                ))
+            self.assertTrue((output / "Incompleto.m4b").exists())
+            self.assertTrue(segment.exists())
+            self.assertEqual(cleanup_called, [])
+            self.assertEqual(len(warnings), 1)
+            self.assertIn("1 segmento(s) em falta", warnings[0])
+            self.assertFalse(any("Sucesso" in m for m in messages))
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

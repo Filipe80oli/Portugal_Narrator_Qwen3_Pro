@@ -308,6 +308,49 @@ class TestAuditButtonFlow(_TempDirs, unittest.TestCase):
         self.assertIn("Auditoria automática", logs)
         self.assertIn("sem falas atribuídas", logs)
 
+    def test_failed_block_prevents_cache_and_final_analysis(self):
+        """Um bloco falhado não guarda o capítulo nem a análise final."""
+        import asyncio
+        import threading
+
+        host = _AuditHost("")
+        host.file_path = str(self.root / "livro.txt")
+        host._full_text_hash = ""
+        host.ollama_url = "http://127.0.0.1:11434/api/generate"
+        host._stop_event = threading.Event()
+
+        async def _ready(*_args, **_kwargs):
+            return True
+
+        async def _failed_block(*_args, **_kwargs):
+            return {"segments": [], "_failed": True, "_had_retry": True}
+
+        texto = (
+            "Capítulo 1\n\nBom dia para todos.\n\n"
+            "Capítulo 2\n\nBoa noite para todos."
+        )
+        with mock.patch("ui.settings_window.load_settings",
+                        return_value={"test_mode": False,
+                                      "max_block_size": 6000,
+                                      "ollama_batch_size": 1}), \
+                mock.patch("ui.app.extract_text", return_value=texto), \
+                mock.patch("core.ollama_utils.wait_for_model_async", _ready), \
+                mock.patch("ui.app.load_phase1",
+                           return_value={"narrator": {"name": "Narrador"}}), \
+                mock.patch("ui.app.load_chapter", return_value=None), \
+                mock.patch("ui.app.load_cache_history", return_value=[]), \
+                mock.patch("ui.app.analyze_block", _failed_block), \
+                mock.patch("ui.app.save_chapter") as save_chapter, \
+                mock.patch("ui.app.save_analysis") as save_analysis, \
+                mock.patch.object(host, "_prune_incremental_cache"), \
+                mock.patch.object(host, "_refresh_cache_metrics"):
+            asyncio.run(host._analyze_book())
+
+        save_chapter.assert_not_called()
+        save_analysis.assert_not_called()
+        logs = "\n".join(host.logs)
+        self.assertIn("A análise NÃO foi guardada", logs)
+
 
 class TestAuditSummary(_TempDirs, unittest.TestCase):
     def setUp(self):
