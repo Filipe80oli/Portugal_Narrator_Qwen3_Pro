@@ -6,7 +6,7 @@ from core.voice_profile import (
     normalize_character_voices,
 )
 import logging
-from typing import Dict, List, Any, Tuple
+from typing import Dict, List, Any, Optional, Tuple
 
 logger = logging.getLogger(__name__)
 
@@ -107,73 +107,241 @@ def fix_narration_misattributed_as_speech(
 
 # Verbos dicendi/cogitandi comuns em PT-PT usados para relatar (não citar) fala ou pensamento
 _VERBA_DICENDI = (
-    r'disse|respondeu|perguntou|pensou|refletiu|sugeriu|admitiu|confessou|'
-    r'murmurou|gritou|exclamou|replicou|acrescentou|insistiu|concordou|negou|'
-    r'afirmou|declarou|sussurrou|retorquiu|contou|avisou|garantiu|prometeu|'
-    r'jurou|reconheceu|explicou|observou|comentou'
+    r'disse|falou|respondeu|perguntou|pensou|refletiu|sugeriu|admitiu|'
+    r'confessou|murmurou|gritou|exclamou|replicou|acrescentou|insistiu|'
+    r'concordou|negou|afirmou|declarou|sussurrou|retorquiu|contou|avisou|'
+    r'garantiu|prometeu|jurou|reconheceu|explicou|observou|comentou|pediu|'
+    r'ordenou|mandou|exigiu|informou|revelou|confirmou|escreveu|mencionou|'
+    r'referiu|anunciou|protestou|reclamou|decidiu|notou|lembrou'
 )
+_VERBA_DICENDI_1P = (
+    r'falei|respondi|perguntei|pensei|refleti|sugeri|admiti|confessei|'
+    r'murmurei|gritei|exclamei|repliquei|acrescentei|insisti|concordei|'
+    r'neguei|afirmei|declarei|sussurrei|retorqui|contei|avisei|garanti|'
+    r'prometi|jurei|reconheci|expliquei|observei|comentei|pedi|ordenei|'
+    r'mandei|exigi|informei|revelei|confirmei|escrevi|mencionei|referi|'
+    r'anunciei|protestei|reclamei|decidi|notei|lembrei'
+)
+_ALL_VERBA_DICENDI = f"{_VERBA_DICENDI}|{_VERBA_DICENDI_1P}"
 
-# Verbo dicendi seguido (a curta distância) de "que"/"se" → discurso INDIRETO
-# (relato do narrador), não citação direta. Ex.: "disse que viria", "perguntou se ela sabia".
+# Verbo dicendi seguido de complemento introduzido por "que"/"se" → discurso
+# INDIRETO (relato), não citação direta. O objeto indireto («disse a Johnny
+# que») e o complemento preposicional («perguntou sobre a carta que») são
+# opcionais; isso evita confundir tags puras com orações relativas
+# («disse ela à mulher que atendeu»).
 _INDIRECT_SPEECH_PATTERN = re.compile(
-    rf'\b(?:{_VERBA_DICENDI})\b(?:\s+\S+){{0,4}}?\s+\b(que|se)\b',
+    rf"\b(?:{_ALL_VERBA_DICENDI})(?:-(?:lhe|lhes|me|te|nos|vos))?\b"
+    rf"(?:(?:\s+(?:a|ao|à|para)\s+[A-ZÁÂÃÀÉÊÍÓÔÕÚÇ][\wÀ-ÿ'’-]*)"
+    rf"|(?:\s+sobre(?:\s+\S+){{1,3}})"
+    rf"|\s+as\s+palavras)?"
+    rf"\s+(?:que|se)\b",
     re.IGNORECASE
 )
 
-# Pronome de 1ª pessoa perto do verbo → provavelmente é a própria personagem-narradora
-# a relatar-se a si mesma (capítulo em 1ª pessoa), não deve ser corrigido para "narrator".
-_FIRST_PERSON_GUARD = re.compile(
-    rf'\b(eu|me|minha|meu|comigo)\b(?:\s+\S+){{0,3}}?\s+\b(?:{_VERBA_DICENDI})\b',
+# Forma mais forte: o verbo dicendi traz objeto/complemento explícito antes de
+# "que"/"se" («disse a Johnny que», «perguntou sobre a carta que») ou clítico
+# («disse-me que»). Serve para autorizar a conversão de um segmento dialogue
+# sem confundir falas diretas curtas («Ela disse que...», «Ainda nem disse
+# que...»).
+_EXTENDED_INDIRECT_PATTERN = re.compile(
+    rf"\b(?:{_ALL_VERBA_DICENDI})\b"
+    rf"(?:\s+(?:a|ao|à|para)\s+[A-ZÁÂÃÀÉÊÍÓÔÕÚÇ][\wÀ-ÿ'’-]*"
+    rf"|\s+sobre(?:\s+\S+){{1,3}}"
+    rf"|\s+as\s+palavras)"
+    rf"\s+(?:que|se)\b"
+    rf"|\b(?:{_ALL_VERBA_DICENDI})-(?:lhe|lhes|me|te|nos|vos)\b"
+    rf"\s+(?:que|se)\b",
     re.IGNORECASE
 )
+
+# Marcadores de citação direta e de endereçamento direto (1.ª/2.ª pessoa ou
+# pontuação interrogativa/exclamativa). Em dúvida, uma fala direta não é
+# convertida em narração. O clítico depois de hífen («disse-me», «disse-nos»)
+# não é pronome de fala direta.
+_DIALOGUE_MARKERS = re.compile(r'["“”«»]|[—–]')
+_DIRECT_ADDRESS_GUARD = re.compile(
+    r"(?<!-)\b(?:tu|te|ti|contigo|teu|tua|teus|tuas|você|vocês|vos|"
+    r"vosso|vossa)\b|[?!]",
+    re.IGNORECASE
+)
+_FIRST_PERSON_GUARD = re.compile(
+    r"(?<!-)\b(?:eu|me|mim|comigo|meu|minha|meus|minhas|nós|nos|nosso|"
+    r"nossa|nossos|nossas)\b",
+    re.IGNORECASE
+)
+# Verbos de 1.ª pessoa são marcas fortes de fala direta num livro em 3.ª
+# pessoa («Acho que lembrei que...», «Pensei que...»). Só são permitidos quando
+# o segmento pertence à própria voz narrativa em 1.ª pessoa.
+_FIRST_PERSON_VERB_GUARD = re.compile(
+    rf"(?<!-)\b(?:{_VERBA_DICENDI_1P}|acho|penso|sei|quero|gosto|preciso|"
+    r"posso|pude|estou|sou|vou|tenho|fiz|faço|recebi|fiquei|tentei|comecei|"
+    r"parei|voltei|encontrei|descobri|percebi|achei|espero|conheço|conheci|"
+    r"moro|ouvi|senti)\b",
+    re.IGNORECASE
+)
+
+# Palavras que podem preceder o verbo dicendi sem serem o sujeito. Servem
+# para não confundir uma fala curta («Ainda nem disse que ia.») com relato.
+_INDIRECT_NO_SUBJECT_WORDS = frozenset(
+    "ainda nem tambem ja nao nunca jamais depois entao agora so apenas "
+    "talvez provavelmente e mas ou quando enquanto porque que se como".split()
+)
+_PRONOUN_SUBJECTS = frozenset(
+    "ele ela eles elas eu tu nos nós voce você vocês isto isso aquilo quem "
+    "alguem alguém ninguem ninguém".split()
+)
+
+
+def looks_like_indirect_speech(text: str) -> bool:
+    """True se o texto tem forma de relato (discurso indireto), sem citação.
+
+    Usado pelo parser de discurso direto para não classificar uma frase
+    relatada como tag.
+    """
+    t = str(text or "").strip()
+    if not t or _DIALOGUE_MARKERS.search(t):
+        return False
+    return bool(_INDIRECT_SPEECH_PATTERN.search(t))
+
+
+def is_indirect_speech_text(text: str, *, allow_first_person: bool = False) -> bool:
+    """Discurso indireto sem marcas de fala direta (para reclassificar)."""
+    if not looks_like_indirect_speech(text):
+        return False
+    t = str(text or "")
+    if _DIRECT_ADDRESS_GUARD.search(t):
+        return False
+    if not allow_first_person and _FIRST_PERSON_GUARD.search(t):
+        return False
+    if not allow_first_person and _FIRST_PERSON_VERB_GUARD.search(t):
+        return False
+    return True
+
+
+def _subject_before_match(text: str, pattern: re.Pattern) -> str:
+    """Palavra imediatamente antes do verbo, se for maiúscula e não for
+    advérbio/conjunção/pronome de frase. Devolve "" se não houver sujeito."""
+    match = pattern.search(text)
+    if not match:
+        return ""
+    raw_prefix = text[:match.start()]
+    if re.search(r"[.!?…]\s*$", raw_prefix):
+        return ""
+    prefix = raw_prefix.strip()
+    if not prefix:
+        return ""
+    tokens = re.findall(r"[^\s,;:.!?—–]+", prefix)
+    if not tokens:
+        return ""
+    raw = tokens[-1].strip('"“”«»()[]{}')
+    word = "".join(ch for ch in raw if ch.isalpha())
+    if not word or not word[0].isupper():
+        return ""
+    low = word.lower()
+    if low in _INDIRECT_NO_SUBJECT_WORDS:
+        return ""
+    return low
+
+
+def _has_reported_speech_subject(text: str) -> bool:
+    """Sujeito é um nome próprio (não «Ela», «Ele», etc.)."""
+    subject = _subject_before_match(text, _INDIRECT_SPEECH_PATTERN)
+    return bool(subject) and subject not in _PRONOUN_SUBJECTS
+
+
+def _has_extended_reported_speech_subject(text: str) -> bool:
+    """Forma explícita («disse a X que», «disse-me que») com sujeito maiúsculo."""
+    return bool(_subject_before_match(text, _EXTENDED_INDIRECT_PATTERN))
 
 
 def fix_indirect_speech_misattributed(
     characters: Dict[str, Dict[str, Any]],
-    segments: List[Dict[str, Any]]
+    segments: List[Dict[str, Any]],
+    narrative_voice: Optional[str] = None,
 ) -> List[Dict[str, Any]]:
     """
-    Complementa `fix_narration_misattributed_as_speech`: aquela função só deteta
-    o caso em que o NOME COMPLETO (≥2 palavras) da personagem aparece no texto.
-    Esta cobre o caso, mais comum, em que a frase usa um pronome ("ela", "ele")
-    ou um verbo dicendi ("disse que...", "perguntou se...") em vez do nome —
-    ou seja, discurso INDIRETO relatado pelo narrador, que o LLM por vezes
-    atribui erradamente à personagem mencionada em vez de a "narrator".
+    Corrige discurso indireto (relato) mal classificado como fala/tag e/ou
+    atribuído a uma personagem. Define no mesmo passo:
+    - type = "narration";
+    - character_id = voz narrativa ("narrator" ou protagonista em 1.ª pessoa).
 
-    Heurística (conservadora):
-    Reclassifica para "narrator" apenas se TODAS as condições se verificarem:
-    1. O segmento está atribuído a uma personagem específica (não "narrator").
-    2. O texto contém um verbo dicendi seguido de "que"/"se" a curta distância
-       (padrão típico de discurso indireto: "disse que", "perguntou se").
-    3. O texto NÃO contém nenhum marcador de discurso direto (aspas, travessão).
-    4. O texto NÃO tem um pronome de 1ª pessoa junto ao verbo (o que indicaria
-       que é a própria personagem-narradora a relatar-se, em capítulo na 1ª pessoa).
+    Cobre:
+    1. Diálogo atribuído a uma personagem (ou ao narrador) com verbo dicendi
+       + "que"/"se" (discurso indireto relatado pelo narrador).
+    2. Tag de fala com discurso indireto, mesmo já atribuída ao narrador
+       (ex.: «e depois admitiu que...»).
+    3. Discurso indireto em 1.ª pessoa (voz narrativa = protagonista).
+
+    Guardas: aspas/travessão, 2.ª pessoa, ?/! e 1.ª pessoa em livro de voz
+    narrativa "narrator" impedem converter uma fala direta legítima. Em livro
+    de 1.ª pessoa, os pronomes de 1.ª pessoa são permitidos quando o segmento
+    já pertence à voz narrativa. Uma tag pura em posição de fala não é afetada.
     """
-    dialogue_markers = re.compile(r'["“”«»]|—')
+    if narrative_voice is None:
+        try:
+            from core.direct_speech import _infer_narrative_voice
+            narrative_voice = _infer_narrative_voice(segments, characters)
+        except Exception:
+            narrative_voice = "narrator"
+    narrative_voice = str(narrative_voice or "narrator")
+
     fixed_count = 0
+    retyped_count = 0
 
     for seg in segments:
-        cid = seg.get("character_id")
-        if not cid or cid == "narrator":
+        if not isinstance(seg, dict):
+            continue
+        old_type = str(seg.get("type") or "").lower()
+        if old_type in ("thought", "letter", "title"):
             continue
         text = seg.get("text", "")
-        if not text:
+        if not isinstance(text, str) or not text:
+            continue
+        cid = str(seg.get("character_id") or "narrator")
+        allow_first = narrative_voice != "narrator" and cid == narrative_voice
+        if not is_indirect_speech_text(text, allow_first_person=allow_first):
+            continue
+        # Um segmento dialogue só vira narração com prova forte: nome próprio
+        # antes do verbo ou complemento explícito («disse a X que», «disse-me
+        # que»). Falas curtas como «Ela disse que...» e «Ainda nem disse que
+        # ia.» ficam dialogue. Em livro de 1.ª pessoa, o próprio protagonista
+        # pode relatar com «eu».
+        if old_type == "dialogue" and not allow_first:
+            if not (_has_reported_speech_subject(text)
+                    or _has_extended_reported_speech_subject(text)):
+                # Sem prova forte de narração, o tipo fica dialogue. Se o
+                # segmento menciona uma personagem conhecida, mantém-se apenas
+                # a atribuição antiga à voz narrativa, para não alterar a
+                # previsão de falantes de segmentos vizinhos.
+                mentions_character = any(
+                    isinstance(cdata, dict) and cdata.get("name")
+                    and re.search(
+                        rf"(?<!\w){re.escape(str(cdata['name']))}(?!\w)",
+                        text, re.IGNORECASE,
+                    )
+                    for other_id, cdata in characters.items()
+                    if other_id != "narrator"
+                )
+                if mentions_character and cid != narrative_voice:
+                    seg["character_id"] = narrative_voice
+                    fixed_count += 1
+                continue
+        # Já está correto: narração com a voz narrativa certa.
+        if old_type == "narration" and cid == narrative_voice:
             continue
 
-        if not _INDIRECT_SPEECH_PATTERN.search(text):
-            continue
-        if dialogue_markers.search(text):
-            continue
-        if _FIRST_PERSON_GUARD.search(text):
-            continue
-
-        seg["character_id"] = "narrator"
+        if old_type != "narration":
+            seg["type"] = "narration"
+            retyped_count += 1
+        if cid != narrative_voice:
+            seg["character_id"] = narrative_voice
         fixed_count += 1
 
     if fixed_count:
         logger.info(
-            f"🧹 {fixed_count} segmento(s) de discurso indireto indevidamente "
-            f"atribuídos a uma personagem foram repostos para 'narrator'."
+            f"🧹 {fixed_count} segmento(s) de discurso indireto repostos para "
+            f"narração/{narrative_voice}"
+            + (f" (tipo corrigido em {retyped_count})." if retyped_count else ".")
         )
 
     return segments

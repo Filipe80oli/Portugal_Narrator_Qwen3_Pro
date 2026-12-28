@@ -1334,6 +1334,7 @@ def reconcile_segments(
             stats.narration_units += 1
 
     narrative_voice = _infer_narrative_voice(segments, characters)
+    from core.post_processor import is_indirect_speech_text
     used: Set[int] = set()
     cursor = 0
     last_speech_cid: Optional[str] = None
@@ -1360,6 +1361,23 @@ def reconcile_segments(
         idx, unit = candidates[0]
         used.add(idx)
         cursor = idx
+
+        # Discurso indireto já classificado como narração pelo pós-processador
+        # não pode ser rebaixado a tag/fala pelo parser. Usa a classificação
+        # com guardas: uma fala direta marcada como narração («... disse que
+        # vocês...») continua a poder ser corrigida para dialogue. Consome o
+        # candidato para manter o alinhamento dos segmentos seguintes.
+        if old_type == "narration" and unit.kind != "speech":
+            old_cid = str(seg.get("character_id") or "narrator")
+            allow_first = (narrative_voice != "narrator"
+                           and old_cid == narrative_voice)
+            if is_indirect_speech_text(seg_text, allow_first_person=allow_first):
+                if old_cid != narrative_voice:
+                    if not (_is_first_person(seg_text) and old_cid != "narrator"):
+                        seg["character_id"] = narrative_voice
+                        _set_attribution(seg, "narracao", 1.0)
+                        stats.protected += 1
+                continue
 
         if unit.kind == "speech":
             # Uma parte de fala não deve continuar tipada como narração/tag.

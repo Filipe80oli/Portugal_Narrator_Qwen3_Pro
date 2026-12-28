@@ -9,6 +9,7 @@ import unittest
 from core.direct_speech import (
     is_isolated_speech_tag, parse_paragraph, parse_tag, parse_text,
 )
+from core.post_processor import fix_indirect_speech_misattributed
 from core.speaker_attribution import attribute_dialogue
 
 NARRATOR = {"name": "Narrador", "type": "narrator"}
@@ -398,6 +399,161 @@ class TestReconcilePreservaAtribuicao(unittest.TestCase):
         attribute_dialogue(segments, text, self._characters())
         self.assertEqual(segments[0]["character_id"], "rui")
         self.assertEqual(segments[0]["type"], "dialogue")
+
+
+class TestDiscursoIndireto(unittest.TestCase):
+    def _chars(self):
+        return {
+            "narrator": NARRATOR,
+            "brian": {"name": "Brian", "type": "personagem", "description": "Voz masculina"},
+            "dave_bowie": {"name": "Dave Bowie", "type": "personagem", "description": "Voz masculina"},
+            "casey": {"name": "Casey", "type": "personagem", "description": "Voz feminina"},
+            "mitch": {"name": "Mitch", "type": "personagem", "description": "Voz masculina"},
+            "mickey7": {"name": "Mickey7", "type": "personagem", "description": "Voz masculina"},
+        }
+
+    def test_tres_casos_indiretos_recebem_tipo_e_voz_no_mesmo_passo(self):
+        segments = [
+            {"text": "e depois admitiu que não seria capaz de fazer algo semelhante.",
+             "character_id": "narrator", "type": "dialogue_tag"},
+            {"text": "Perto do final do jantar, Brian perguntou sobre a carta que dera à costa.",
+             "character_id": "brian", "type": "dialogue"},
+            {"text": "George disse a Johnny que ele e Nancy deveriam correr de volta para a praia e esperar por ele.",
+             "character_id": "dave_bowie", "type": "dialogue"},
+        ]
+        fix_indirect_speech_misattributed(self._chars(), segments)
+        self.assertEqual([s["type"] for s in segments], ["narration"] * 3)
+        self.assertEqual([s["character_id"] for s in segments], ["narrator"] * 3)
+
+    def test_livro_primeira_pessoa_usa_voz_da_personagem(self):
+        segments = [
+            {"text": "Eu acordei e vesti o fato espacial.",
+             "character_id": "mickey7", "type": "narration"}
+            for _ in range(12)
+        ] + [{
+            "text": "George disse a Johnny que ele e Nancy deveriam esperar.",
+            "character_id": "dave_bowie", "type": "dialogue",
+        }]
+        fix_indirect_speech_misattributed(self._chars(), segments)
+        self.assertEqual(segments[-1]["type"], "narration")
+        self.assertEqual(segments[-1]["character_id"], "mickey7")
+
+    def test_fala_direta_com_disse_que_nao_e_convertida(self):
+        segments = [
+            {"text": "Casey disse que vocês dois se envolveram em um acidente.",
+             "character_id": "casey", "type": "dialogue"},
+            {"text": "Ela disse que quer morar com meu pai.",
+             "character_id": "mitch", "type": "dialogue_tag"},
+        ]
+        fix_indirect_speech_misattributed(self._chars(), segments)
+        self.assertEqual([s["type"] for s in segments], ["dialogue", "dialogue_tag"])
+        self.assertEqual([s["character_id"] for s in segments], ["casey", "mitch"])
+
+    def test_clitico_me_em_disse_me_e_discurso_indireto(self):
+        seg = {
+            "text": "Ela disse-me que não iria à festa.",
+            "character_id": "brian", "type": "dialogue",
+        }
+        fix_indirect_speech_misattributed(self._chars(), [seg])
+        self.assertEqual(seg["type"], "narration")
+        self.assertEqual(seg["character_id"], "narrator")
+
+    def test_dialogo_no_narrador_com_nome_e_indireto_e_corrigido(self):
+        seg = {
+            "text": "Perto do final do jantar, Brian perguntou sobre a carta que dera à costa.",
+            "character_id": "narrator", "type": "dialogue",
+        }
+        fix_indirect_speech_misattributed(self._chars(), [seg])
+        self.assertEqual(seg["type"], "narration")
+        self.assertEqual(seg["character_id"], "narrator")
+
+    def test_fala_direta_ela_disse_que_nao_e_convertida(self):
+        seg = {
+            "text": "Ela disse que suas tatuagens também eram iradas.",
+            "character_id": "narrator", "type": "dialogue",
+        }
+        fix_indirect_speech_misattributed(self._chars(), [seg])
+        self.assertEqual(seg["type"], "dialogue")
+        self.assertEqual(seg["character_id"], "narrator")
+
+    def test_fala_curta_sem_sujeito_nao_e_convertida(self):
+        seg = {
+            "text": "Ainda nem disse que ia.",
+            "character_id": "brian", "type": "dialogue",
+        }
+        fix_indirect_speech_misattributed(self._chars(), [seg])
+        self.assertEqual(seg["type"], "dialogue")
+        self.assertEqual(seg["character_id"], "brian")
+
+    def test_primeira_pessoa_nao_guarda_me_nem_nos(self):
+        segments = [
+            {"text": "Ela disse que me telefonou.",
+             "character_id": "brian", "type": "dialogue"},
+            {"text": "Ela disse que nos viu no parque.",
+             "character_id": "brian", "type": "dialogue"},
+        ]
+        fix_indirect_speech_misattributed(self._chars(), segments)
+        self.assertEqual([s["type"] for s in segments], ["dialogue", "dialogue"])
+        self.assertEqual([s["character_id"] for s in segments], ["brian", "brian"])
+
+    def test_livro_primeira_pessoa_com_pronome_e_corrigido(self):
+        segments = [
+            {"text": "Eu acordei e vesti o fato espacial.",
+             "character_id": "mickey7", "type": "narration"}
+            for _ in range(12)
+        ] + [{
+            "text": "Eu admiti que não consegui abrir a porta.",
+            "character_id": "mickey7", "type": "dialogue",
+        }]
+        fix_indirect_speech_misattributed(self._chars(), segments)
+        self.assertEqual(segments[-1]["type"], "narration")
+        self.assertEqual(segments[-1]["character_id"], "mickey7")
+
+    def test_tag_pura_com_que_relativo_nao_e_narracao(self):
+        seg = {
+            "text": "disse ela à mulher que atendeu o telefone.",
+            "character_id": "narrator", "type": "dialogue_tag",
+        }
+        fix_indirect_speech_misattributed(self._chars(), [seg])
+        self.assertEqual(seg["type"], "dialogue_tag")
+        self.assertEqual(seg["character_id"], "narrator")
+
+    def test_reconciliacao_preserva_narracao_indireta(self):
+        text = (
+            "— George disse a Johnny que ele e Nancy deveriam correr de volta "
+            "para a praia e esperar por ele. — Dave disse. — Disse para "
+            "assegurarem que ninguém chegasse perto."
+        )
+        segments = [
+            {"text": "George disse a Johnny que ele e Nancy deveriam correr de volta para a praia e esperar por ele.",
+             "character_id": "narrator", "type": "narration"},
+            {"text": "Dave disse.",
+             "character_id": "narrator", "type": "dialogue_tag"},
+            {"text": "Disse para assegurarem que ninguém chegasse perto.",
+             "character_id": "dave_bowie", "type": "dialogue"},
+        ]
+        attribute_dialogue(segments, text, self._chars())
+        self.assertEqual(segments[0]["type"], "narration")
+        self.assertEqual(segments[0]["character_id"], "narrator")
+
+    def test_reconciliacao_corrige_fala_direta_marcada_como_narracao(self):
+        text = "— Casey disse que vocês dois se envolveram em um acidente. — disse ela."
+        segments = [{
+            "text": "Casey disse que vocês dois se envolveram em um acidente.",
+            "character_id": "narrator", "type": "narration",
+        }]
+        attribute_dialogue(segments, text, self._chars())
+        self.assertEqual(segments[0]["type"], "dialogue")
+
+    def test_reconciliacao_corrige_fala_direta_ele_disse_que(self):
+        text = "— Ele disse que o Arlo voltou — repetiu Casey, indo em direção à porta."
+        segments = [{
+            "text": "Ele disse que o Arlo voltou",
+            "character_id": "narrator", "type": "narration",
+        }]
+        attribute_dialogue(segments, text, self._chars())
+        self.assertEqual(segments[0]["type"], "dialogue")
+        self.assertEqual(segments[0]["character_id"], "casey")
 
 
 if __name__ == "__main__":
