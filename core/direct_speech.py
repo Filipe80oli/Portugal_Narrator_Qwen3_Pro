@@ -68,11 +68,19 @@ _ROLE_NOUNS = (
     "jovem", "rapaz", "rapariga", "moça", "moço", "menina", "menino",
     "garota", "garoto", "mulher", "homem", "adolescente", "criança",
     "senhor", "senhora", "doutor", "doutora", "sr", "sra", "dr", "dra",
-    "outro", "outra", "altão", "baixinho", "mais baixo", "mais alto",
+    "outro", "outra", "velho", "velha", "altão", "baixinho", "mais baixo",
+    "mais alto",
     "mais velho", "mais novo", "investigador", "professor", "professora",
 )
 _ROLE_ALT = "|".join(sorted((re.escape(v) for v in _ROLE_NOUNS),
                             key=len, reverse=True))
+_FAMILY_NOUNS = (
+    "mãe", "pai", "irmã", "irmão", "irmãs", "irmãos", "tia", "tio",
+    "avó", "avô", "prima", "primo", "filha", "filho", "esposa", "esposo",
+    "marido", "mulher", "noiva", "noivo",
+)
+_FAMILY_ALT = "|".join(sorted((re.escape(v) for v in _FAMILY_NOUNS),
+                              key=len, reverse=True))
 # Palavras que aparecem com maiúscula no início de uma frase e que o regex
 # de nomes confundiria com o sujeito de uma tag («Primeira fala do Tanner»).
 _NON_NAME_WORDS = {
@@ -96,6 +104,12 @@ _ARTICLE = r"(?:o|a|os|as)"
 _OBJECT_PREP = r"(?:a|ao|à|para|com|de|do|da|dos|das|em|no|na)"
 
 _DIALOGUE_MARKERS = "—–«»\"“”'"
+# Inferências de ordem/presença: não podem substituir uma atribuição
+# existente que o modelo já tinha acertado (ver reconcile_segments).
+_WEAK_GRAMMAR_ROLES = frozenset({
+    "alternation", "alternation_recent", "backward_alternation",
+    "single_local",
+})
 _QUOTE_RX = re.compile(
     r"«([^»]{1,1200})»|“([^”]{1,1200})”|\"([^\"\n]{1,1200})\"",
     re.DOTALL,
@@ -294,6 +308,16 @@ def _subject_after(clause: str, pos: int) -> Tuple[
         name = _clean(m.group(1))
         return None, "none", None, offset, offset + m.end(), name
 
+    # «disse a minha mãe», «perguntou o meu irmão»: possessivo + parente.
+    m = re.match(
+        rf"(?:o|a|os|as)\s+(?:meu|minha|meus|minhas|teu|tua|teus|tuas|"
+        rf"seu|sua|seus|suas|nosso|nossa|nossos|nossas)\s+({_FAMILY_ALT})\b",
+        tail, re.IGNORECASE,
+    )
+    if m:
+        role = m.group(1).lower()
+        return role, "role", None, offset, offset + m.end(), None
+
     # «disse o pai», «disse a moça de cabelos escuros».
     m = _ROLE_DETAIL_RX.match(tail)
     if m:
@@ -485,6 +509,56 @@ def _tag_for_clause(clause: str) -> Optional[TagInfo]:
     return tag
 
 
+
+_TAG_COMPLEMENT_RX = re.compile(
+    r"\b(?:que|se|mas|porque|quando|enquanto|pois)\b", re.IGNORECASE
+)
+
+
+def is_isolated_speech_tag(text: str) -> bool:
+    """True para uma etiqueta isolada que o modelo pode ter tipado como fala.
+
+    Conservador: começa por verbo dicendi em minúscula (convenção da tag
+    depois do travessão), tem sujeito reconhecido pelo parser, é curta e não
+    tem discurso relatado nem marcas de fala. «Disse Carlos.» com maiúscula
+    não é convertido: pode ser uma fala curta legítima.
+    """
+    t = _clean(text)
+    if not t or not t[0].islower() or len(t.split()) > 10:
+        return False
+    if any(mark in t for mark in "—–«»\"“”"):
+        return False
+    if _TAG_COMPLEMENT_RX.search(t):
+        return False
+    tag = parse_tag(t)
+    if not tag or not tag.subject or tag.confidence < 0.6:
+        return False
+    return tag.start <= 2
+
+
+def _is_pure_tag_in_speech_slot(piece: str, tag: Optional[TagInfo]) -> bool:
+    """Um pedaço ímpar (posição de fala) só é tag se for uma etiqueta pura.
+
+    «— A minha professora diz que ...» (discurso relatado) e «— A Marta
+    contou-me. Disse que ...» (várias frases) são falas. Uma tag pura em
+    posição ímpar é uma etiqueta («— disse ele — Fala»), sem outra frase nem
+    discurso relatado a seguir. Possessivos («disse a minha mãe») e tags
+    longas continuam a ser tags.
+    """
+    if not tag:
+        return False
+    text = (piece or "").strip()
+    if not text:
+        return False
+    # Várias frases: ponto/interrogação/exclamação seguido de mais texto.
+    if re.search(r"[.!?…]\s+\S", text):
+        return False
+    verb = re.escape(tag.verb or "")
+    if verb and re.search(rf"\b{verb}\s+(?:que|se)\b", text, re.IGNORECASE):
+        return False
+    return True
+
+
 def _quote_units(paragraph: str, pi: int) -> List[DiscourseUnit]:
     units: List[DiscourseUnit] = []
     for match in _QUOTE_RX.finditer(paragraph):
@@ -562,14 +636,21 @@ def parse_paragraph(
             # mesmo no índice ímpar (ex.: «— disse ele — Fala»). Um verbo
             # dicendi sem sujeito dentro de uma fala clara («Foi você quem
             # contou...») não é tag; é a própria fala.
-            if tag and (tag.confidence >= 0.6 or not _looks_like_speech(piece)):
+            is_odd = ci % 2 == 1
+            tag_ok = bool(tag) and (
+                tag.confidence >= 0.6 or not _looks_like_speech(piece)
+            )
+            # Na posição de fala (ímpar) só aceitamos uma etiqueta curta e
+            # pura. Discurso relatado («A minha professora diz que...») ou
+            # várias frases («A Marta contou-me. Disse que...») são falas.
+            if tag_ok and is_odd and not _is_pure_tag_in_speech_slot(piece, tag):
+                tag_ok = False
+            if tag_ok:
                 units.append(DiscourseUnit(
                     paragraph=pi, start=start, end=end, text=piece,
                     kind="tag", marker="dash", tag=tag,
                 ))
                 continue
-
-            is_odd = ci % 2 == 1
             previous_is_tag = bool(units and units[-1].kind == "tag")
             if is_odd or (previous_is_tag and _looks_like_speech(piece)):
                 if _looks_like_speech(piece) or is_odd:
@@ -948,8 +1029,12 @@ def assign_speakers(
             # seja uma citação/legenda e não esteja apenas a repetir o turno
             # anterior numa pergunta (aí o interlocutor é outro).
             if not cid:
+                # Quem já falou neste parágrafo está presente, mesmo que a
+                # narração/janela local não o tenha nomeado (ex.: «— Marta?
+                # — O velho franziu o rosto. — Ela anda...»).
+                participants = set(local_ids) | set(current_paragraph_speakers)
                 candidates = [
-                    c for c in local_ids if c in active and c != "narrator"
+                    c for c in participants if c in active and c != "narrator"
                 ]
                 previous = (
                     previous_speech_in_paragraph
@@ -977,8 +1062,9 @@ def assign_speakers(
                     or last_paragraph_speech
                     or (recent[-1] if recent else None)
                 )
+                participants = set(local_ids) | set(current_paragraph_speakers)
                 people = [
-                    c for c in local_ids
+                    c for c in participants
                     if c in active and c != "narrator"
                 ]
                 current_question = "?" in unit.text
@@ -1296,12 +1382,13 @@ def reconcile_segments(
                     continue
             if unit.speaker:
                 old_cid = str(seg.get("character_id") or "narrator")
-                # A alternância é uma inferência de ordem, não uma prova
-                # gramatical. Não deve apagar uma atribuição existente que o
-                # modelo já tinha acertado.
-                if old_cid != unit.speaker and (
-                    old_cid == "narrator" or unit.role != "alternation"
-                ):
+                # A alternância e o «único participante local» são inferências
+                # de ordem/presença, não provas gramaticais. Não apagam uma
+                # atribuição existente que o modelo já tinha acertado nem
+                # inventam falante para uma fala que o modelo deixou em
+                # «narrator» (a Fase 3 decide).
+                weak = unit.role in _WEAK_GRAMMAR_ROLES
+                if old_cid != unit.speaker and not weak:
                     seg["character_id"] = unit.speaker
                     _set_attribution(
                         seg, unit.role or "gramatica",

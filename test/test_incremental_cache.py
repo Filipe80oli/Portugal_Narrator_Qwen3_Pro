@@ -1075,6 +1075,23 @@ class TestResumeAnalysis(unittest.TestCase):
         self.assertRegex(app2.cache_metrics[-1], r"Cache: [1-9]\d* hits?")
         self.assertIn("Tempo de Ollama poupado", app2.cache_metrics[-1])
 
+    def test_basalt_troca_o_id_do_ficheiro_pelo_id_do_servidor(self):
+        from core import llm_backend as lb
+
+        app = _DummyController()
+        app.file_path = str(self.book)
+        app._production_mode = "novela"
+        app.ui_get_model = lambda: "Muse-Glimmer-1.5-30B-NVFP4.basalt"
+        try:
+            with mock.patch.object(lb, "active_backend", return_value=lb.BASALT), \
+                    mock.patch.object(lb, "settle_basalt_model_name",
+                                      return_value="Muse Glimmer 1.5 30B NVFP4") as settle:
+                self._run(app)
+        finally:
+            lb.reset_configuration()
+        settle.assert_called_once_with("Muse-Glimmer-1.5-30B-NVFP4.basalt")
+        self.assertEqual(app.model_name, "Muse Glimmer 1.5 30B NVFP4")
+
     def test_resume_after_interruption_only_reanalyzes_missing_chapters(self):
         app = _DummyController()
         app.file_path = str(self.book)

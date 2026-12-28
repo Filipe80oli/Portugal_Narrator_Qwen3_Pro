@@ -6,7 +6,9 @@
 
 import unittest
 
-from core.direct_speech import parse_paragraph, parse_tag, parse_text
+from core.direct_speech import (
+    is_isolated_speech_tag, parse_paragraph, parse_tag, parse_text,
+)
 from core.speaker_attribution import attribute_dialogue
 
 NARRATOR = {"name": "Narrador", "type": "narrator"}
@@ -42,6 +44,31 @@ class TestTagGrammar(unittest.TestCase):
         self.assertIsNone(parse_tag("Hördur inclinou-se para a frente."))
         self.assertIsNone(parse_tag("tentou Elma adivinhar."))
         self.assertIsNone(parse_tag("Virou a sua atenção para Theresa."))
+
+    def test_role_and_possessive_subjects(self):
+        tag = parse_tag("perguntou o velho.")
+        self.assertEqual(tag.subject, "velho")
+        self.assertEqual(tag.subject_kind, "role")
+        tag = parse_tag("disse a minha mãe.")
+        self.assertEqual(tag.subject, "mãe")
+        self.assertEqual(tag.subject_kind, "role")
+
+
+class TestIsolatedTagDetection(unittest.TestCase):
+    def test_true_for_isolated_tags(self):
+        for text in (
+            "disse Inês.", "murmurou ele.", "murmurou ele",
+            "perguntou o velho.", "disse a minha mãe.",
+        ):
+            self.assertTrue(is_isolated_speech_tag(text), text)
+
+    def test_false_for_speech_or_capitalised_reply(self):
+        for text in (
+            "Disse Carlos.", "Disse Inês.", "Disse que não.",
+            "Boa tarde, senhor Candeias.", "Não sei nada.",
+            "— Olá — disse ela.",
+        ):
+            self.assertFalse(is_isolated_speech_tag(text), text)
 
 
 class TestParagraphGrammar(unittest.TestCase):
@@ -231,6 +258,146 @@ class TestTagComArtigoFeminino(unittest.TestCase):
         }
         attribute_dialogue(segments, text, characters)
         self.assertEqual(segments[0]["character_id"], "marta")
+
+
+class TestReportedSpeechInsideDialogue(unittest.TestCase):
+    def test_discurso_relatado_com_diz_que_e_fala(self):
+        units = parse_paragraph(
+            "— A minha professora diz que a tipografia guardava os moldes "
+            "de chumbo. Talvez a carta fale deles.", 0,
+        )
+        self.assertEqual([u.kind for u in units], ["speech"])
+
+    def test_fala_com_duas_frases_e_contou_me_e_fala(self):
+        units = parse_paragraph(
+            "— A Marta contou-me. Disse que o senhor Candeias ficou muito "
+            "nervoso.", 0,
+        )
+        self.assertEqual([u.kind for u in units], ["speech"])
+
+    def test_discurso_relatado_numa_so_frase_e_fala(self):
+        units = parse_paragraph(
+            "— A minha professora diz que a tipografia guardava os moldes de chumbo.",
+            0,
+        )
+        self.assertEqual([u.kind for u in units], ["speech"])
+
+    def test_tag_curta_em_posicao_de_fala_continua_a_ser_tag(self):
+        units = parse_paragraph("— disse ele — Não sei nada.", 0)
+        self.assertEqual([u.kind for u in units], ["tag", "speech"])
+        self.assertEqual(units[0].tag.subject, "ele")
+
+    def test_tag_com_possessivo_em_posicao_de_fala(self):
+        units = parse_paragraph(
+            "— disse ele, apertando a minha mão — Não sei nada.", 0,
+        )
+        self.assertEqual([u.kind for u in units], ["tag", "speech"])
+        self.assertEqual(units[0].tag.subject, "ele")
+
+    def test_tag_longa_em_posicao_de_fala(self):
+        units = parse_paragraph(
+            "— disse ele, limpando as mãos ao avental com um pano que "
+            "tirou do bolso. — Não sei nada.", 0,
+        )
+        self.assertEqual([u.kind for u in units], ["tag", "speech"])
+        self.assertEqual(units[0].tag.subject, "ele")
+
+
+class TestReconcilePreservaAtribuicao(unittest.TestCase):
+    def _characters(self):
+        return {
+            "narrator": dict(NARRATOR),
+            "ines": {"name": "Inês", "type": "personagem"},
+            "rui": {"name": "Rui", "type": "personagem"},
+            "marta": {"name": "Marta", "type": "personagem"},
+            "senhor_candeias": {"name": "Senhor Candeias", "type": "personagem"},
+        }
+
+    def test_single_local_nao_troca_falantes_certos(self):
+        text = (
+            "— Foi uma jornalista. Chamava-se Marta.\n\n"
+            "— Marta? — O velho franziu o rosto. — Ela anda a fazer perguntas "
+            "sobre a antiga tipografia. Já cá esteve duas vezes.\n\n"
+            "— A minha professora diz que a tipografia guardava os moldes de "
+            "chumbo da antiga imprensa local. Talvez a carta fale deles.\n\n"
+            "— Isso já é especulação. Porque não pergunta ao próprio senhor "
+            "Candeias?\n\n"
+            "— Já tentei. Ele fecha-se todo. Só fala com quem conhece."
+        )
+        segments = [
+            {"text": "Foi uma jornalista. Chamava-se Marta.",
+             "character_id": "ines", "type": "dialogue"},
+            {"text": "Marta?", "character_id": "senhor_candeias",
+             "type": "dialogue"},
+            {"text": "Ela anda a fazer perguntas sobre a antiga tipografia. "
+                     "Já cá esteve duas vezes.",
+             "character_id": "senhor_candeias", "type": "dialogue"},
+            {"text": "A minha professora diz que a tipografia guardava os "
+                     "moldes de chumbo da antiga imprensa local. Talvez a "
+                     "carta fale deles.",
+             "character_id": "rui", "type": "dialogue"},
+            {"text": "Isso já é especulação. Porque não pergunta ao próprio "
+                     "senhor Candeias?",
+             "character_id": "ines", "type": "dialogue"},
+            {"text": "Já tentei. Ele fecha-se todo. Só fala com quem conhece.",
+             "character_id": "rui", "type": "dialogue"},
+        ]
+        attribute_dialogue(segments, text, self._characters())
+        self.assertEqual(
+            [(s["character_id"], s["type"]) for s in segments],
+            [("ines", "dialogue"), ("senhor_candeias", "dialogue"),
+             ("senhor_candeias", "dialogue"), ("rui", "dialogue"),
+             ("ines", "dialogue"), ("rui", "dialogue")],
+        )
+
+    def test_inferencia_fraca_nao_atribui_fala_em_narrator(self):
+        text = (
+            "— Foi uma jornalista. Chamava-se Marta.\n\n"
+            "— Marta? — O velho franziu o rosto. — Ela anda a fazer perguntas "
+            "sobre a antiga tipografia. Já cá esteve duas vezes.\n\n"
+            "— A minha professora diz que a tipografia guardava os moldes de "
+            "chumbo da antiga imprensa local. Talvez a carta fale deles.\n\n"
+            "— Isso já é especulação. Porque não pergunta ao próprio senhor "
+            "Candeias?\n\n"
+            "— Já tentei. Ele fecha-se todo. Só fala com quem conhece."
+        )
+        segments = [
+            {"text": "Foi uma jornalista. Chamava-se Marta.",
+             "character_id": "ines", "type": "dialogue"},
+            {"text": "Marta?", "character_id": "senhor_candeias",
+             "type": "dialogue"},
+            {"text": "Ela anda a fazer perguntas sobre a antiga tipografia. "
+                     "Já cá esteve duas vezes.",
+             "character_id": "narrator", "type": "dialogue"},
+            {"text": "A minha professora diz que a tipografia guardava os "
+                     "moldes de chumbo da antiga imprensa local. Talvez a "
+                     "carta fale deles.",
+             "character_id": "narrator", "type": "dialogue"},
+            {"text": "Isso já é especulação. Porque não pergunta ao próprio "
+                     "senhor Candeias?",
+             "character_id": "ines", "type": "dialogue"},
+            {"text": "Já tentei. Ele fecha-se todo. Só fala com quem conhece.",
+             "character_id": "narrator", "type": "dialogue"},
+        ]
+        attribute_dialogue(segments, text, self._characters())
+        self.assertEqual(
+            [s["character_id"] for s in segments],
+            ["ines", "senhor_candeias", "narrator", "narrator",
+             "ines", "narrator"],
+        )
+        self.assertTrue(all(s["type"] == "dialogue" for s in segments))
+
+    def test_fala_contou_me_nao_e_rebaixada_a_tag(self):
+        text = ("— A Marta contou-me. Disse que o senhor Candeias ficou "
+                "muito nervoso.")
+        segments = [{
+            "text": "A Marta contou-me. Disse que o senhor Candeias ficou "
+                    "muito nervoso.",
+            "character_id": "rui", "type": "dialogue",
+        }]
+        attribute_dialogue(segments, text, self._characters())
+        self.assertEqual(segments[0]["character_id"], "rui")
+        self.assertEqual(segments[0]["type"], "dialogue")
 
 
 if __name__ == "__main__":

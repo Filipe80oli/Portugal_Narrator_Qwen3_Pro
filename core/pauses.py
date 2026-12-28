@@ -125,26 +125,50 @@ def classify_pause(seg: dict, nxt: dict | None) -> str:
 
 
 def apply_pauses(segments: list, user_settings: dict | None = None,
-                 cfg: dict | None = None, force: bool = False) -> list:
+                 cfg: dict | None = None, force: bool = False,
+                 ignore_types=None) -> list:
     """
     Preenche `pause_ms` e `pause_kind` em todos os segmentos.
 
     `user_settings` é o dicionário das definições (com a chave `pauses`);
     alternativamente passa-se `cfg` já resolvido por `pause_config()`.
     `force=False` preserva segmentos marcados com `pause_manual` (edição
-    manual no JSON). Devolve a própria lista, para poder encadear.
+    manual no JSON). `ignore_types` (ex.: `("dialogue_tag",)`) trata esses
+    segmentos como inexistentes para a pausa: não recebem pausa própria e o
+    segmento anterior calcula a pausa contra o próximo segmento audível.
+    Devolve a própria lista, para poder encadear.
     """
     cfg = cfg or pause_config(user_settings)
     if not isinstance(segments, list):
         return segments
+    ignorados = {
+        str(tipo or "").strip().lower() for tipo in (ignore_types or ())
+    }
+
+    def _ignorado(seg) -> bool:
+        return bool(
+            ignorados and isinstance(seg, dict)
+            and str(seg.get("type") or "").strip().lower() in ignorados
+        )
+
     for i, seg in enumerate(segments):
         if not isinstance(seg, dict):
+            continue
+        if _ignorado(seg):
+            if not force and seg.get("pause_manual"):
+                continue
+            # Segmento não audível: não leva pausa própria.
+            seg["pause_ms"] = 0
+            seg["pause_kind"] = "line"
             continue
         if seg.get("is_chapter_break") or seg.get("is_scene_break"):
             kind = seg.get("break_kind") if seg.get("break_kind") in PAUSE_KEYS else (
                 "chapter" if seg.get("is_chapter_break") else "scene")
         else:
-            nxt = segments[i + 1] if i + 1 < len(segments) else None
+            j = i + 1
+            while j < len(segments) and _ignorado(segments[j]):
+                j += 1
+            nxt = segments[j] if j < len(segments) else None
             kind = classify_pause(seg, nxt)
 
         if not force and seg.get("pause_manual"):
@@ -154,8 +178,15 @@ def apply_pauses(segments: list, user_settings: dict | None = None,
         seg["pause_kind"] = kind
 
     if segments:
-        # O último segmento não precisa de cauda longa: o exportador fecha o ficheiro.
+        # O último segmento audível não precisa de cauda longa: o exportador
+        # fecha o ficheiro (saltando etiquetas ignoradas no fim, se existirem).
         last = segments[-1]
+        if ignorados:
+            last = None
+            for seg in reversed(segments):
+                if isinstance(seg, dict) and not _ignorado(seg):
+                    last = seg
+                    break
         if isinstance(last, dict) and not last.get("pause_manual") and not is_break(last):
             last["pause_ms"] = 0
     return segments

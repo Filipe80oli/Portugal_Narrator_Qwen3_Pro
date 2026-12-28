@@ -998,6 +998,131 @@ class TestGeracaoEmLotesUI(unittest.TestCase):
             self.assertFalse(motor.segment_cache_path(1).is_file())
             self.assertFalse(motor.segment_cache_path(3).is_file())
 
+    def test_dialogue_tag_nao_e_gerada_nem_entra_no_audio(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            host, motor = self._prepare(tmp)
+            host.segments = [
+                {"text": "Fala um da personagem A.", "character_id": "a",
+                 "type": "dialogue", "emotion": "neutral", "pace": 1.0},
+                {"text": "murmurou ele.", "character_id": "narrator",
+                 "type": "dialogue_tag", "emotion": "neutral", "pace": 1.0},
+                {"text": "Fala um da personagem B.", "character_id": "b",
+                 "type": "dialogue", "emotion": "neutral", "pace": 1.0},
+                {"text": "disse ela.", "character_id": "narrator",
+                 "type": "dialogue_tag", "emotion": "neutral", "pace": 1.0},
+                {"text": "Fala dois da personagem A.", "character_id": "a",
+                 "type": "dialogue", "emotion": "neutral", "pace": 1.0},
+                {"text": "Fala dois da personagem B.", "character_id": "b",
+                 "type": "dialogue", "emotion": "neutral", "pace": 1.0},
+            ]
+            self._run(host)
+            self.assertEqual(len(host.captured), 1)
+            total, n_cached, failed, seq, entries = host.captured[0]
+            self.assertEqual((total, n_cached, failed), (6, 2, []))
+            self.assertEqual(len(seq), 4)
+            indices = [e["segment_index"] for e in entries
+                       if e.get("kind") == "voice"]
+            self.assertEqual(indices, [0, 2, 4, 5])
+            textos = [it["text"] for lote in motor.lotes for it in lote]
+            self.assertEqual(textos, [
+                "Fala um da personagem A.", "Fala dois da personagem A.",
+                "Fala um da personagem B.", "Fala dois da personagem B.",
+            ])
+            self.assertNotIn("murmurou ele.", textos)
+            self.assertNotIn("disse ela.", textos)
+            self.assertEqual(motor.individuais, 0)
+            self.assertFalse(motor.segment_cache_path(1).exists())
+            self.assertFalse(motor.segment_cache_path(3).exists())
+
+    def test_cache_com_tags_ignora_as_tags_mesmo_com_wav_antigo(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            host, motor = self._prepare(tmp)
+            host.segments = [
+                {"text": "Fala da personagem A.", "character_id": "a",
+                 "type": "dialogue", "emotion": "neutral", "pace": 1.0},
+                {"text": "murmurou ele.", "character_id": "narrator",
+                 "type": "dialogue_tag", "emotion": "neutral", "pace": 1.0},
+                {"text": "Fala da personagem B.", "character_id": "b",
+                 "type": "dialogue", "emotion": "neutral", "pace": 1.0},
+            ]
+            for index in (0, 1, 2):
+                motor._gravar(motor.segment_cache_path(index))
+            motor.is_segment_cached = (
+                lambda index, text="", voice_key="":
+                motor.segment_cache_path(index).is_file()
+            )
+            self._run(host)
+            total, n_cached, failed, seq, entries = host.captured[0]
+            self.assertEqual((total, n_cached, failed), (3, 3, []))
+            self.assertEqual(len(seq), 2)
+            self.assertEqual(
+                [e["segment_index"] for e in entries
+                 if e.get("kind") == "voice"],
+                [0, 2],
+            )
+            self.assertTrue(all("seg_00001" not in str(p) for p in seq))
+            self.assertEqual(motor.lotes, [])
+            self.assertEqual(motor.individuais, 0)
+
+    def test_preview_sonora_nao_estima_tags(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            host, motor = self._prepare(tmp)
+            host.segments = [
+                {"text": "Fala da personagem A.", "character_id": "a",
+                 "type": "dialogue", "emotion": "neutral", "pace": 1.0},
+                {"text": "murmurou ele.", "character_id": "narrator",
+                 "type": "dialogue_tag", "emotion": "neutral", "pace": 1.0},
+                {"text": "Fala da personagem B.", "character_id": "b",
+                 "type": "dialogue", "emotion": "neutral", "pace": 1.0},
+            ]
+            preview = host._build_sound_preview(1.0)
+            self.assertIn(0, preview["windows"])
+            self.assertNotIn(1, preview["windows"])
+            self.assertIn(2, preview["windows"])
+            self.assertEqual(preview["estimated"], 2)
+
+
+    def test_dialogue_tag_nao_e_gerada_no_caminho_individual(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            host, motor = self._prepare(tmp)
+            motor.supports_batch = False
+            host.segments = [
+                {"text": "Fala da personagem A.", "character_id": "a",
+                 "type": "dialogue", "emotion": "neutral", "pace": 1.0},
+                {"text": "murmurou ele.", "character_id": "narrator",
+                 "type": "dialogue_tag", "emotion": "neutral", "pace": 1.0},
+                {"text": "Fala da personagem B.", "character_id": "b",
+                 "type": "dialogue", "emotion": "neutral", "pace": 1.0},
+            ]
+            self._run(host)
+            total, n_cached, failed, seq, entries = host.captured[0]
+            self.assertEqual((total, n_cached, failed), (3, 1, []))
+            self.assertEqual(len(seq), 2)
+            self.assertEqual(motor.individuais, 2)
+            self.assertEqual(motor.lotes, [])
+            self.assertFalse(motor.segment_cache_path(1).exists())
+
+    def test_tag_ignorada_nao_emite_pausa_e_fala_anterior_usa_turno(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            host, motor = self._prepare(tmp)
+            host.segments = [
+                {"text": "Fala da personagem A.", "character_id": "a",
+                 "type": "dialogue", "emotion": "neutral", "pace": 1.0},
+                {"text": "murmurou ele.", "character_id": "narrator",
+                 "type": "dialogue_tag", "emotion": "neutral", "pace": 1.0},
+                {"text": "Fala da personagem B.", "character_id": "b",
+                 "type": "dialogue", "emotion": "neutral", "pace": 1.0},
+            ]
+            chamadas = []
+            host._pause_audio = lambda seg: (
+                chamadas.append((seg.get("type"), seg.get("pause_kind"),
+                                 seg.get("pause_ms"))), None
+            )[1]
+            self._run(host)
+            self.assertTrue(chamadas)
+            self.assertFalse(any(t == "dialogue_tag" for t, _k, _m in chamadas))
+            self.assertEqual(chamadas[0][1], "turn")
+            self.assertGreater(chamadas[0][2], 0)
 
 class TestSupportsBatchDosMotores(unittest.TestCase):
     def test_so_o_qwen3_usa_lotes(self):
@@ -1010,7 +1135,6 @@ class TestSupportsBatchDosMotores(unittest.TestCase):
         self.assertTrue(TTSEngine.supports_batch)
         for classe in (CloneEngine, XTTSEngine, VoxCPMEngine, KokoroEngine):
             self.assertFalse(classe.supports_batch, classe.__name__)
-
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

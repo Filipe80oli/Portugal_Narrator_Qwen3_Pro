@@ -24,8 +24,8 @@ from collections import Counter
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
-import requests
 
+from core.llm_backend import llm_post
 from core.speaker_attribution import (
     _DICENDI_SET,
     _NAME_TOKEN,
@@ -952,7 +952,7 @@ def _ask_ollama(
         "required": ["falas"],
     }
     try:
-        resp = requests.post(
+        resp = llm_post(
             f"{ollama_url.rstrip('/')}/api/generate",
             json={
                 "model": model_name,

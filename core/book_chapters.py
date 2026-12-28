@@ -467,9 +467,11 @@ def estimate_chapter_marks(segments: list | None, book_file: str = "",
 
     Os limites vêm do mesmo sítio que na exportação (índice do livro ou
     cabeçalhos narrados), mas o instante de cada um é estimado a partir do
-    texto dos segmentos anteriores — não há áudio para medir. À velocidade
-    média (`_CHARS_PER_SECOND`) a estimativa chega para o utilizador confirmar
-    a divisão; o M4B usa sempre os tempos medidos na timeline.
+    texto dos segmentos anteriores — não há áudio para medir. Os segmentos
+    `dialogue_tag` não são lidos no áudio e por isso não somam duração. À
+    velocidade média (`_CHARS_PER_SECOND`) a estimativa chega para o
+    utilizador confirmar a divisão; o M4B usa sempre os tempos medidos na
+    timeline.
     """
     if not segments:
         return []
@@ -483,7 +485,13 @@ def estimate_chapter_marks(segments: list | None, book_file: str = "",
     total = 0.0
     for segment in segments:
         starts.append(total)
-        text = str(segment.get("text") or "") if isinstance(segment, dict) else ""
+        if isinstance(segment, dict):
+            kind = str(segment.get("type") or "").strip().lower()
+            if kind == "dialogue_tag":
+                continue
+            text = str(segment.get("text") or "")
+        else:
+            text = ""
         total += max(1.0, len(text) / rate)
 
     entries: list[tuple[str, float]] = []

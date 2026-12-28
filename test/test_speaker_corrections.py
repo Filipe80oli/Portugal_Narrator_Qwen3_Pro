@@ -61,7 +61,8 @@ class TestNarratorOnlyRevision(unittest.TestCase):
     def test_filters_to_narrator_dialogue_and_returns_corrections(self):
         captured = []
 
-        def fake_prompt(items, names):
+        def fake_prompt(items, names, hints=None, contexts=None,
+                        current_speakers=None):
             captured.extend(text for _local, text in items)
             return "prompt"
 
@@ -100,7 +101,8 @@ class TestNarratorOnlyRevision(unittest.TestCase):
         ]
         captured = []
 
-        def fake_prompt(items, names):
+        def fake_prompt(items, names, hints=None, contexts=None,
+                        current_speakers=None):
             captured.extend(text for _local, text in items)
             return "prompt"
 
@@ -127,13 +129,19 @@ class TestNarratorOnlyRevision(unittest.TestCase):
         self.assertEqual(captured, ["Não sei nada.", "Sim."])
 
     def test_without_flag_keeps_the_full_behaviour(self):
+        # O modelo devolve "narrator" para todos exceto a fala da Ana (id 1),
+        # que atribui ao Bruno. A fala da Ana é candidata e a correção é
+        # aplicada; as que já tinham falante não passam a narrator.
         def fake_batch(prompt, url, model, n_items=1, **kwargs):
-            return {i: "narrator" for i in range(n_items)}
+            return {
+                i: ("Bruno" if i == 1 else "narrator")
+                for i in range(n_items)
+            }
 
         with mock.patch(
             "core.analysis_reviser.get_ollama_response_batch", fake_batch
         ):
-            _revised, corrections, _missing = revise_analysis(
+            revised, corrections, _missing = revise_analysis(
                 json.loads(json.dumps(SEGMENTS)),
                 json.loads(json.dumps(CHARACTERS)),
                 "http://127.0.0.1:11434",
@@ -142,9 +150,290 @@ class TestNarratorOnlyRevision(unittest.TestCase):
                 max_segments=10,
                 log_fn=lambda *_args, **_kwargs: None,
             )
-        # Sem o filtro, a fala da Ana também é candidata (mas o modelo diz
-        # "narrator"; a correção é aplicada, tal como no fluxo de análise).
-        self.assertIn(1, corrections)
+        self.assertEqual(corrections, {1: "bruno"})
+        self.assertEqual(revised[1]["character_id"], "bruno")
+
+
+class TestFullRevisionDialogueFilter(unittest.TestCase):
+    """A revisão geral (only_narrator=False) vê as falas pelo tipo.
+
+    Com o Basalt o texto das falas chega sem as aspas/travessões originais;
+    o filtro antigo exigia pontuação e só apanhava 1 de 32 falas.
+    """
+
+    def _run_capture(self, segments, answer="narrator", max_segments=200):
+        captured = []
+
+        def fake_prompt(items, names, hints=None, contexts=None,
+                        current_speakers=None):
+            captured.extend(text for _local, text in items)
+            return "prompt"
+
+        def fake_batch(prompt, url, model, n_items=1, **kwargs):
+            return {i: answer for i in range(n_items)}
+
+        with mock.patch(
+            "core.analysis_reviser.build_speaker_prompt_batch", fake_prompt
+        ), mock.patch(
+            "core.analysis_reviser.get_ollama_response_batch", fake_batch
+        ), mock.patch(
+            "core.analysis_reviser.get_ollama_response", lambda *a, **k: ""
+        ):
+            revised, corrections, _missing = revise_analysis(
+                json.loads(json.dumps(segments)),
+                json.loads(json.dumps(CHARACTERS)),
+                "http://127.0.0.1:11434",
+                "modelo-teste",
+                max_segments=max_segments,
+                log_fn=lambda *_a, **_k: None,
+            )
+        return captured, revised, corrections
+
+    def test_falas_tipadas_sem_aspas_nem_travessao_entram_na_revisao(self):
+        segments = [
+            {"type": "dialogue", "text": "Está ali, atrás do balcão.",
+             "character_id": "ana"},
+            {"type": "dialogue", "text": "Não incomoda nada.",
+             "character_id": "narrator"},
+            {"type": "dialogue", "text": "Sim.", "character_id": "narrator"},
+            {"type": "narration", "text": "A manhã nascia devagar.",
+             "character_id": "narrator"},
+            {"type": "dialogue_tag", "text": "disse ele, baixinho.",
+             "character_id": "narrator"},
+            {"type": "thought", "text": "Talvez fosse melhor esperar.",
+             "character_id": "narrator"},
+            {"type": "letter", "text": "Meu caro amigo, escrevo-te agora.",
+             "character_id": "narrator"},
+        ]
+        captured, _revised, _corrections = self._run_capture(segments)
+
+        # As falas tipadas entram (as de 10+ caracteres); "Sim." é curta
+        # demais, tal como com o Ollama. Narração, tag, pensamento e carta
+        # sem pontuação de diálogo ficam de fora.
+        self.assertEqual(captured, [
+            "Está ali, atrás do balcão.",
+            "Não incomoda nada.",
+        ])
+
+    def test_aspas_e_travessoes_continuam_a_entrar_como_antes(self):
+        segments = [
+            {"type": "dialogue", "text": "— Não incomoda nada.",
+             "character_id": "ana"},
+            {"type": "dialogue", "text": "«Vou escrever a verdade.»",
+             "character_id": "narrator"},
+            {"type": "narration", "text": 'Ele murmurou "não sei" e saiu.',
+             "character_id": "narrator"},
+            {"type": "dialogue_tag", "text": "— disse ele, baixinho.",
+             "character_id": "narrator"},
+            {"type": "narration", "text": "A manhã nascia devagar.",
+             "character_id": "narrator"},
+        ]
+        captured, _revised, _corrections = self._run_capture(segments)
+        self.assertEqual(captured, [
+            "— Não incomoda nada.",
+            "«Vou escrever a verdade.»",
+            'Ele murmurou "não sei" e saiu.',
+            "— disse ele, baixinho.",
+        ])
+
+    def test_revisao_corrige_fala_limpa_pelo_basalt(self):
+        segments = [
+            {"type": "dialogue",
+             "text": "Está ali, atrás do balcão, escondido.",
+             "character_id": "ana"},
+        ]
+        captured, revised, corrections = self._run_capture(
+            segments, answer="Bruno"
+        )
+        self.assertEqual(captured, ["Está ali, atrás do balcão, escondido."])
+        self.assertEqual(corrections, {0: "bruno"})
+        self.assertEqual(revised[0]["character_id"], "bruno")
+
+    def test_trinta_e_duas_falas_limpas_sao_todas_revistas(self):
+        segments = [
+            {"type": "dialogue", "text": f"Fala número {i} do capítulo.",
+             "character_id": "narrator"}
+            for i in range(32)
+        ]
+        captured, _revised, _corrections = self._run_capture(segments)
+        self.assertEqual(len(captured), 32)
+
+    def test_amostragem_uniforme_conta_falas_sem_pontuacao(self):
+        segments = [
+            {"type": "dialogue", "text": f"Fala limpa número {i}.",
+             "character_id": "narrator"}
+            for i in range(5)
+        ]
+        captured, _revised, _corrections = self._run_capture(
+            segments, max_segments=2
+        )
+        self.assertEqual(captured, [
+            "Fala limpa número 0.",
+            "Fala limpa número 2.",
+        ])
+
+
+class TestRevisionContextAndGuard(unittest.TestCase):
+    """A revisão recebe contexto e falante atual; falas não passam a narrator."""
+
+    def _run(self, segments, answers="narrator", single_answer="", **extra):
+        prompts: list[str] = []
+        singles: list[str] = []
+
+        def fake_batch(prompt, url, model, n_items=1, **kwargs):
+            prompts.append(prompt)
+            if callable(answers):
+                return answers(n_items)
+            return {i: answers for i in range(n_items)}
+
+        def fake_single(prompt, url, model, **kwargs):
+            singles.append(prompt)
+            return single_answer
+
+        with mock.patch.object(
+            analysis_reviser, "get_ollama_response_batch", fake_batch
+        ), mock.patch.object(
+            analysis_reviser, "get_ollama_response", fake_single
+        ):
+            revised, corrections, _missing = revise_analysis(
+                json.loads(json.dumps(segments)),
+                json.loads(json.dumps(CHARACTERS)),
+                "http://127.0.0.1:11434",
+                "modelo-teste",
+                max_segments=50,
+                log_fn=lambda *_args, **_kwargs: None,
+                **extra,
+            )
+        return revised, corrections, prompts, singles
+
+    def test_prompt_recebe_contexto_e_falante_atual(self):
+        segments = [
+            {"type": "narration", "text": "A porta da livraria abriu-se.",
+             "character_id": "narrator"},
+            {"type": "dialogue", "text": "Boa tarde. Procuro a Ana.",
+             "character_id": "bruno"},
+            {"type": "dialogue", "text": "Sou eu. Em que posso ajudar?",
+             "character_id": "ana"},
+            {"type": "narration", "text": "Ele sorriu e fechou o caderno.",
+             "character_id": "narrator"},
+        ]
+        _revised, _corrections, prompts, _singles = self._run(segments)
+        self.assertEqual(len(prompts), 1)
+        prompt = prompts[0]
+        self.assertIn('0. "Boa tarde. Procuro a Ana."', prompt)
+        self.assertIn("falante atual: Bruno", prompt)
+        self.assertIn("falante atual: Ana", prompt)
+        self.assertIn(
+            '[0] (narration, narrator): "A porta da livraria abriu-se."', prompt
+        )
+        self.assertIn(
+            '[3] (narration, narrator): "Ele sorriu e fechou o caderno."', prompt
+        )
+        # A regra antiga (sem aspas/travessão -> narrator) desapareceu; a nova
+        # diz explicitamente para não usar narrator por falta de pontuação.
+        self.assertNotIn('sem aspas/travessão, usa "narrator"', prompt)
+        self.assertIn(
+            'NÃO uses "narrator" só porque faltam aspas ou travessão', prompt
+        )
+
+    def test_fala_limpa_nao_passa_a_narrator(self):
+        segments = [
+            {"type": "dialogue", "text": "Não incomoda nada.",
+             "character_id": "ana"},
+            {"type": "dialogue", "text": "Está ali, atrás do balcão.",
+             "character_id": "bruno"},
+            # Segmento legado sem tipo, com pontuação de diálogo: a trava
+            # também o protege de passar a narrator.
+            {"type": "", "text": "«Não incomoda nada.»",
+             "character_id": "ana"},
+        ]
+        revised, corrections, prompts, _singles = self._run(
+            segments, answers="narrator"
+        )
+        self.assertEqual(len(prompts), 1)
+        self.assertEqual(corrections, {})
+        self.assertEqual(
+            [seg["character_id"] for seg in revised], ["ana", "bruno", "ana"]
+        )
+
+    def test_tag_de_dialogo_continua_a_poder_ir_para_narrator(self):
+        segments = [
+            {"type": "dialogue_tag", "text": "— perguntou Ana, baixinho.",
+             "character_id": "ana"},
+        ]
+        revised, corrections, _prompts, _singles = self._run(
+            segments, answers="narrator"
+        )
+        self.assertEqual(corrections, {0: "narrator"})
+        self.assertEqual(revised[0]["character_id"], "narrator")
+
+    def test_modo_so_narrador_recebe_contexto_e_falante_atual(self):
+        segments = [
+            {"type": "narration", "text": "A porta abriu-se.",
+             "character_id": "narrator"},
+            {"type": "dialogue", "text": "Não incomoda nada.",
+             "character_id": "narrator"},
+        ]
+        revised, corrections, prompts, _singles = self._run(
+            segments, answers="Ana", only_narrator=True
+        )
+        self.assertEqual(corrections, {1: "ana"})
+        self.assertEqual(revised[1]["character_id"], "ana")
+        self.assertIn("falante atual: narrator", prompts[0])
+        self.assertIn(
+            '[0] (narration, narrator): "A porta abriu-se."', prompts[0]
+        )
+
+    def test_fala_no_narrador_continua_a_ser_atribuida(self):
+        segments = [
+            {"type": "dialogue", "text": "Está ali, atrás do balcão.",
+             "character_id": "narrator"},
+        ]
+        revised, corrections, _prompts, _singles = self._run(
+            segments, answers="Bruno"
+        )
+        self.assertEqual(corrections, {0: "bruno"})
+        self.assertEqual(revised[0]["character_id"], "bruno")
+
+    def test_fallback_individual_recebe_contexto_e_falante_atual(self):
+        segments = [
+            {"type": "narration", "text": "A porta abriu-se.",
+             "character_id": "narrator"},
+            {"type": "dialogue", "text": "Não incomoda nada.",
+             "character_id": "ana"},
+        ]
+        revised, corrections, _prompts, singles = self._run(
+            segments, answers=lambda _n: {}, single_answer="narrator"
+        )
+        self.assertEqual(len(singles), 1)
+        self.assertIn("Falante atual: Ana.", singles[0])
+        self.assertIn(
+            '[0] (narration, narrator): "A porta abriu-se."', singles[0]
+        )
+        self.assertIn(
+            'NÃO respondas "narrator" só porque não tem aspas', singles[0]
+        )
+        self.assertEqual(corrections, {})
+        self.assertEqual(revised[1]["character_id"], "ana")
+
+    def test_contexto_limita_a_dois_vizinhos_e_ignora_vazios(self):
+        segments = [
+            {"type": "narration", "text": "Primeiro.", "character_id": "narrator"},
+            {"type": "dialogue", "text": "", "character_id": "narrator"},
+            {"type": "dialogue", "text": "Segundo.", "character_id": "ana"},
+            {"type": "dialogue", "text": "Terceiro.", "character_id": "bruno"},
+            {"type": "dialogue", "text": "Quarto.", "character_id": "ana"},
+            {"type": "dialogue", "text": "Quinto.", "character_id": "bruno"},
+        ]
+        context = analysis_reviser.build_segment_context(
+            segments, 3, CHARACTERS
+        )
+        lines = context.splitlines()
+        self.assertEqual(len(lines), 4)
+        self.assertIn('[0] (narration, narrator): "Primeiro."', lines[0])
+        self.assertIn('[2] (dialogue, Ana): "Segundo."', lines[1])
+        self.assertIn('[4] (dialogue, Ana): "Quarto."', lines[2])
+        self.assertIn('[5] (dialogue, Bruno): "Quinto."', lines[3])
 
 
 class TestUpdateAnalysisSegments(unittest.TestCase):
@@ -635,7 +924,8 @@ class TestPriorityInRevision(unittest.TestCase):
         ]
         captured = []
 
-        def fake_prompt(items, names, hints=None):
+        def fake_prompt(items, names, hints=None, contexts=None,
+                        current_speakers=None):
             captured.extend(text for _local, text in items)
             return "prompt"
 
@@ -684,7 +974,8 @@ class TestPriorityInRevision(unittest.TestCase):
         ]
         got = {}
 
-        def fake_prompt(items, names, hints=None):
+        def fake_prompt(items, names, hints=None, contexts=None,
+                        current_speakers=None):
             got["hints"] = hints
             return "prompt"
 

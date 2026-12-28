@@ -36,8 +36,9 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PROJECT_ROOT))
 
 from config.settings import (  # noqa: E402
-    DEFAULT_OLLAMA_MODEL, GEMINI_MODEL_DEFAULT, OLLAMA_BASE_URL,
+    BASALT_MODEL_DEFAULT, DEFAULT_OLLAMA_MODEL, GEMINI_MODEL_DEFAULT, OLLAMA_BASE_URL,
 )
+from core import llm_backend  # noqa: E402
 from core.analysis_audit import (  # noqa: E402
     audit_analysis, collect_issues, correction_plan, latest_analysis_path,
     migrate_legacy_histories,
@@ -218,7 +219,28 @@ def _corrigir_ollama(path: Path, args) -> int:
             f"{len(priority)} segmento(s) prioritário(s)."
         )
 
-    model = args.modelo or str(data.get("ollama_model") or DEFAULT_OLLAMA_MODEL)
+    # Motor local: o das definições ("ollama" por omissão, ou "basalt").
+    # Com `--motor ollama` explícito usa-se sempre o Ollama.
+    settings = llm_backend.load_user_settings()
+    if getattr(args, "motor", "auto") == "ollama":
+        settings = dict(settings, llm_backend="ollama")
+    llm_backend.configure(settings)
+    if llm_backend.active_backend() == llm_backend.BASALT:
+        cfg = llm_backend.configuration()
+        model = args.modelo or cfg.get("basalt_model") or ""
+        if not model:
+            # Automático (`basalt_model` vazio): o 1.º modelo que o
+            # servidor listar; sem servidor, o nome por omissão (com um
+            # só modelo carregado o Basalt aceita qualquer nome).
+            try:
+                models = llm_backend.list_models(cfg["basalt_base_url"])
+            except Exception:  # noqa: BLE001 — servidor em baixo
+                models = []
+            model = (models or [BASALT_MODEL_DEFAULT])[0]
+        motor_label = llm_backend.backend_label()
+    else:
+        model = args.modelo or str(data.get("ollama_model") or DEFAULT_OLLAMA_MODEL)
+        motor_label = "Ollama"
     limit = max(1, int(args.max_segmentos))
     if pending:
         print(
@@ -250,7 +272,7 @@ def _corrigir_ollama(path: Path, args) -> int:
             exclude_indices=exclude,
         )
     except Exception as exc:
-        print(f"ERRO na revisão com o Ollama: {exc}", file=sys.stderr)
+        print(f"ERRO na revisão com {motor_label}: {exc}", file=sys.stderr)
         return 1
 
     combined = dict(corrections)
@@ -542,7 +564,8 @@ def main(argv: list[str] | None = None) -> int:
               "das definições; gemini usa a API Gemini; cloudflare usa o "
               "Cloudflare Workers AI (GLM-4.7-Flash) e, se falhar, o "
               "OpenRouter; openrouter usa o GLM-5.3:free; ollama é o método "
-              "antigo"),
+              "local (Ollama ou Basalt, conforme as definições; com "
+              "--motor ollama força o Ollama)"),
     )
     parser.add_argument(
         "--gemini-modelo", default="",
@@ -559,7 +582,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument(
         "--modelo", default="",
-        help="modelo Ollama (por omissão: o guardado na análise)",
+        help="modelo do motor local (por omissão: o das definições ou o guardado na análise)",
     )
     parser.add_argument(
         "--ollama-url", default=OLLAMA_BASE_URL,

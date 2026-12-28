@@ -76,7 +76,7 @@ def build_production_mode_section(app):
 def build_ollama_section(app):
     ollama_frame = ctk.CTkFrame(app)
     ollama_frame.pack(pady=5, padx=20, fill="x")
-    ctk.CTkLabel(ollama_frame, text="Modelo Ollama:").grid(row=0, column=0, padx=10, pady=8)
+    ctk.CTkLabel(ollama_frame, text="Modelo (análise):").grid(row=0, column=0, padx=10, pady=8)
 
     app.available_models = get_ollama_models(app.ollama_base_url)
     app.model_combobox = ctk.CTkComboBox(ollama_frame, values=app.available_models, width=280)

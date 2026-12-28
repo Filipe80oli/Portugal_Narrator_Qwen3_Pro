@@ -11,6 +11,7 @@ from pathlib import Path
 
 import requests
 
+from core.llm_backend import llm_post
 from config.settings import SOUND_CATEGORIES
 from cinema.sound_downloader import is_downloadable
 from cinema.sound_triggers import (
@@ -164,7 +165,7 @@ def _request_json(ollama_url: str, model_name: str, prompt: str,
     if num_ctx:
         # Evita recarregar o modelo só para analisar sons.
         options["num_ctx"] = int(num_ctx)
-    r = requests.post(ollama_url, json={
+    r = llm_post(ollama_url, json={
         "model": model_name,
         "prompt": prompt,
         "format": schema,

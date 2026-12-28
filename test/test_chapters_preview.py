@@ -60,6 +60,48 @@ class TestEstimativa(unittest.TestCase):
         self.assertAlmostEqual(rapido[-1]["end"], total, delta=0.01)
         self.assertLess(rapido[-1]["end"], normal[-1]["end"])
 
+    def test_etiquetas_dialogue_tag_nao_somam_duracao(self):
+        segments = [
+            {"text": "Capítulo 1", "type": "narration"},
+            {"text": "Boa tarde.", "type": "dialogue"},
+            {"text": "disse Inês, muito baixinho.", "type": "dialogue_tag"},
+            {"text": "Capítulo 2", "type": "narration"},
+            {"text": "Até amanhã.", "type": "dialogue"},
+        ]
+        chapters = estimate_chapter_marks(segments, "")
+
+        self.assertEqual([c["title"] for c in chapters],
+                         ["Capítulo 1", "Capítulo 2"])
+        esperado_cap2 = sum(
+            max(1.0, len(s["text"]) / 17.0) for s in segments[:3]
+            if s["type"] != "dialogue_tag"
+        )
+        self.assertAlmostEqual(chapters[1]["start"], esperado_cap2, delta=0.01)
+        esperado_total = sum(
+            max(1.0, len(s["text"]) / 17.0) for s in segments
+            if s["type"] != "dialogue_tag"
+        )
+        self.assertAlmostEqual(chapters[-1]["end"], esperado_total, delta=0.01)
+
+    def test_etiquetas_ignoradas_com_indice_do_livro(self):
+        segments = [
+            {"text": "Capítulo 1", "type": "narration"},
+            {"text": "O sol nasceu sobre a serra.", "type": "narration"},
+            {"text": "disse o narrador, baixinho.", "type": "dialogue_tag"},
+            {"text": "Capítulo 2", "type": "narration"},
+            {"text": "Ela atravessou a ponte sem olhar para trás.",
+             "type": "narration"},
+        ]
+        chapters = estimate_chapter_marks(segments, str(self.book))
+
+        self.assertEqual([c["title"] for c in chapters],
+                         ["Capítulo 1", "Capítulo 2"])
+        esperado_cap2 = sum(
+            max(1.0, len(s["text"]) / 17.0) for s in segments[:3]
+            if s["type"] != "dialogue_tag"
+        )
+        self.assertAlmostEqual(chapters[1]["start"], esperado_cap2, delta=0.01)
+
     def test_sem_livro_usa_cabecalhos_narrados(self):
         chapters = estimate_chapter_marks(self.segments, "")
 

@@ -349,7 +349,8 @@ def resolve_alias_conflicts(aliases: Dict[str, List[str]]) -> Dict[str, List[str
 # alternado por capítulo, ex.: capítulos contados por Lívia e por Paulo),
 # em vez do "narrator" genérico do sistema.
 _first_person_tag_markers = re.compile(
-    r'\b(eu|me|minha|minhas|meu|meus|comigo)\b', re.IGNORECASE
+    # «-me» ligado por hífen é clítico («contou-me»), não marca de 1.ª pessoa.
+    r'(?<!-)\b(eu|me|minha|minhas|meu|meus|comigo)\b', re.IGNORECASE
 )
 
 
@@ -455,6 +456,8 @@ def fix_known_errors(segments: List[Dict], characters: Dict) -> List[Dict]:
     # Defensivo: normaliza hífens de diálogo também aqui, para o caso de esta
     # função ser chamada diretamente sobre segmentos/cache que não passaram
     # por post_process_analysis_universal (ex.: análises antigas recarregadas).
+    from core.direct_speech import is_isolated_speech_tag
+
     segments = normalize_segment_dashes(segments)
 
     def _split_combined_segment(text: str, cid: str, emotion: str) -> List[Dict[str, str]]:
@@ -530,10 +533,20 @@ def fix_known_errors(segments: List[Dict], characters: Dict) -> List[Dict]:
                     # podem voltar a juntar-se: o split existe justamente para
                     # separar a fala da tag que a acompanha.
                     same_type = seg_list[i].get("type") == seg_list[i+1].get("type")
+                    # Uma fala nunca se funde com a etiqueta seguinte
+                    # («... anos» + «murmurou ele.»), mesmo que o modelo
+                    # tenha tipado a etiqueta como dialogue e com o mesmo
+                    # character_id.
                     if (same_speaker and same_type and cur and nxt
                             and not seg_list[i].get("needs_review")
                             and not seg_list[i+1].get("needs_review")
-                            and not re.search(r'[.!?…]\s*$', cur) and nxt[0].islower()):
+                            and not re.search(r'[.!?…]\s*$', cur)
+                            and nxt[0].islower()
+                            and not (
+                                str(seg_list[i+1].get("type") or "").lower()
+                                == "dialogue_tag"
+                                or is_isolated_speech_tag(nxt)
+                            )):
                         seg_list[i]["text"] = cur + " " + nxt
                         del seg_list[i+1]
                         continue
@@ -569,7 +582,38 @@ def fix_known_errors(segments: List[Dict], characters: Dict) -> List[Dict]:
             # à fala da personagem. Agora divide-se sempre que há travessão;
             # _split_combined_segment lida corretamente com o pedaço vazio
             # inicial quando o texto começa por "—".
-            if "—" in text:
+            # ── Etiqueta isolada: nunca é fala da personagem ────────────────
+            # O Ollama devolve por vezes a etiqueta com travessão inicial
+            # («— murmurou ele.»), tipada como dialogue_tag (ou dialogue) e
+            # com o character_id da personagem. Não pode ser dividida como
+            # fala nem fundida com a fala anterior («... anos» + «murmurou
+            # ele.»); fica uma tag pura, lida pela voz narrativa.
+            orig_type = str(seg.get("type") or "").lower()
+            tag_text = text.strip(" \t\r\n—–,;:")
+            has_inner_dash = "—" in tag_text or "–" in tag_text
+            is_tag_segment = (
+                orig_type == "dialogue_tag" and not has_inner_dash
+            ) or (
+                orig_type == "dialogue" and is_isolated_speech_tag(tag_text)
+            )
+            if is_tag_segment:
+                if tag_text:
+                    tag_cid = (
+                        cid if (_looks_like_first_person_tag(tag_text)
+                                and cid != "narrator")
+                        else "narrator"
+                    )
+                    new_seg = dict(seg)
+                    new_seg.update({
+                        "text": tag_text,
+                        "character_id": tag_cid,
+                        "emotion": emotion,
+                        "type": "dialogue_tag",
+                        "pace": pace,
+                        "pause_ms": pause_ms,
+                    })
+                    corrected.append(new_seg)
+            elif "—" in text:
                 split_parts = _split_combined_segment(text, cid, emotion)
                 for part in split_parts:
                     corrected.append({

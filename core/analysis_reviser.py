@@ -2,7 +2,7 @@
 import re
 import json
 import logging
-import requests
+from core.llm_backend import llm_post
 from typing import Dict, List, Optional, Sequence, Set, Tuple
 
 logger = logging.getLogger(__name__)
@@ -11,7 +11,7 @@ logger = logging.getLogger(__name__)
 def get_ollama_response(prompt: str, ollama_url: str, model_name: str, timeout: int = 60,
                         num_ctx: int = 8192) -> str:
     try:
-        resp = requests.post(
+        resp = llm_post(
             f"{ollama_url}/api/generate",
             json={
                 "model": model_name,
@@ -30,13 +30,86 @@ def get_ollama_response(prompt: str, ollama_url: str, model_name: str, timeout: 
         return ""
 
 
-def build_speaker_prompt(text: str, character_names: List[str]) -> str:
+def _speaker_label(character_id: str, characters: Dict[str, dict]) -> str:
+    """Nome legível do falante para o prompt: «Rui (rui)» ou «narrator»."""
+    cid = str(character_id or "narrator").strip() or "narrator"
+    if cid == "narrator":
+        return "narrator"
+    cdata = characters.get(cid) if isinstance(characters, dict) else None
+    name = ""
+    if isinstance(cdata, dict):
+        name = str(cdata.get("name") or "").strip()
+    if name and name.lower() != cid.lower():
+        return f"{name} ({cid})"
+    return name or cid
+
+
+def build_segment_context(
+    segments: Sequence[dict],
+    idx: int,
+    characters: Dict[str, dict],
+    radius: int = 2,
+    max_chars: int = 180,
+) -> str:
+    """Linhas dos segmentos vizinhos (antes e depois) para dar contexto ao modelo.
+
+    Cada linha mostra o índice, o tipo, o falante atribuído e o texto do
+    segmento vizinho. Segmentos sem texto (pausas/quebras) são ignorados.
+    """
+    if not (0 <= idx < len(segments)):
+        return ""
+
+    def _usable(j: int) -> bool:
+        seg = segments[j]
+        if not isinstance(seg, dict):
+            return False
+        if not str(seg.get("text") or "").strip():
+            return False
+        seg_type = str(seg.get("type") or "").strip().lower()
+        return seg_type not in (
+            "pause", "chapter", "chapter_break", "title", "separator"
+        )
+
+    def _line(j: int) -> str:
+        seg = segments[j]
+        seg_type = str(seg.get("type") or "?").strip().lower() or "?"
+        speaker = _speaker_label(seg.get("character_id") or "narrator", characters)
+        snippet = " ".join(str(seg.get("text") or "").split())
+        if len(snippet) > max_chars:
+            snippet = snippet[:max_chars].rstrip() + "…"
+        return f'[{j}] ({seg_type}, {speaker}): "{snippet}"'
+
+    before: List[str] = []
+    j = idx - 1
+    while j >= 0 and len(before) < radius:
+        if _usable(j):
+            before.append(_line(j))
+        j -= 1
+    before.reverse()
+    after: List[str] = []
+    j = idx + 1
+    while j < len(segments) and len(after) < radius:
+        if _usable(j):
+            after.append(_line(j))
+        j += 1
+    return "\n".join(before + after)
+
+
+def build_speaker_prompt(text: str, character_names: List[str], context: str = "",
+                         current_speaker: str = "") -> str:
     names_list = ", ".join(character_names)
     if len(text) > 800:
         text = text[:800] + "..."
+    extra_lines = []
+    if current_speaker:
+        extra_lines.append(f"Falante atual: {current_speaker}.")
+    if context:
+        extra_lines.append(f"Contexto (segmentos vizinhos):\n{context}")
+    extra_block = ("\n" + "\n".join(extra_lines) + "\n") if extra_lines else ""
     prompt = f"""Dado o seguinte excerto de um livro, identifica qual personagem está a falar (discurso direto).
 A lista de personagens é: {names_list}.
-Se não houver um falante claro ou se for narração, responde apenas com a palavra "narrator".
+O excerto é uma fala (pode chegar sem aspas nem travessão): NÃO respondas "narrator" só porque não tem aspas ou travessão. Responde "narrator" apenas se o excerto não for fala de uma personagem (por exemplo, uma tag de narração como "disse ela").
+{extra_block}Se o falante atual for plausível, ou se não houver um falante claro, mantém o falante atual (ou "narrator" se for esse o atual).
 Excerto:
 ---
 {text}
@@ -46,17 +119,22 @@ Responde apenas com o nome exato da personagem (como está na lista) ou "narrato
 
 
 def build_speaker_prompt_batch(items: List[Tuple[int, str]], character_names: List[str],
-                               hints: Optional[Dict[int, str]] = None) -> str:
+                               hints: Optional[Dict[int, str]] = None,
+                               contexts: Optional[Dict[int, str]] = None,
+                               current_speakers: Optional[Dict[int, str]] = None) -> str:
     """
     Constrói um prompt em lote. Funciona tanto para livros clássicos 
-    (diálogos embutidos) como contemporâneos (diálogos limpos).
+    (diálogos embutidos) como para contemporâneos (diálogos limpos).
 
     `hints` (opcional) é {local_idx: pista} — as propostas da auditoria da
     análise (ex.: «a indicação nomeia o Rui») entram junto ao excerto.
+    `contexts` (opcional) é {local_idx: linhas dos segmentos vizinhos} e
+    `current_speakers` (opcional) é {local_idx: falante atual legível}. Sem
+    eles o formato mantém-se igual ao antigo.
     """
     names_list = ", ".join(character_names)
     excerpt_lines = []
-    
+
     for local_idx, text in items:
         # Aumentámos o limite para 800 chars para apanhar parágrafos clássicos inteiros
         snippet = text if len(text) <= 800 else text[:800] + "..."
@@ -67,19 +145,26 @@ def build_speaker_prompt_batch(items: List[Tuple[int, str]], character_names: Li
             )
         else:
             excerpt_lines.append(f'{local_idx}. "{snippet}"')
-        
+        current = (current_speakers or {}).get(local_idx)
+        if current:
+            excerpt_lines.append(f"   falante atual: {current}")
+        context = (contexts or {}).get(local_idx)
+        if context:
+            excerpt_lines.append(f"   contexto:\n{context}")
+
     excerpts_block = "\n".join(excerpt_lines)
-    
+
     # PROMPT UNIVERSAL (Clássicos + Contemporâneos)
     prompt = f"""Dado o seguinte livro, identifica qual personagem está a falar em CADA excerto numerado (discurso direto).
 A lista de personagens é: {names_list}.
 
 ⚠️ REGRAS DE OURO (Aplicar a todos os excertos):
-1. NARRAÇÃO vs DIÁLOGO: Se o excerto for apenas narração, descrição de cenário, ou pensamento interno sem aspas/travessão, usa "narrator".
-2. DIÁLOGOS LIMPOS (Contemporâneos): Se o excerto for uma fala direta óbvia, identifica a personagem pelo contexto ou nomes próprios.
-3. DIÁLOGOS EMBUTIDOS (Clássicos): Se o diálogo estiver "escondido" no meio de um parágrafo do narrador (ex: "Ele olhou para o céu, 'que belo dia', pensou ele..."), analisa as pistas contextuais (verbos dicendi como "disse ele", "perguntou ela", "exclamou a diretora") para encontrar o falante correto.
-4. ASPAS FALSAS: Se as aspas envolverem apenas uma palavra para ironia ou conceito (ex: "Ele era um 'génio'"), considera como "narrator".
-5. Se não houver um falante claro e inequívoco, usa "narrator".
+1. TIPO DE EXCERTO: cada excerto numerado é sobretudo uma fala (discurso direto), mesmo quando o texto chega limpo, sem aspas nem travessão. NÃO uses "narrator" só porque faltam aspas ou travessão. Usa "narrator" apenas se o excerto não for fala de uma personagem (por exemplo, uma tag de narração como "disse ela" ou uma frase do narrador).
+2. CONTEXTO E FALANTE ATUAL: cada excerto indica o "falante atual" e os segmentos vizinhos (com tipo e falante). Usa-os para confirmar ou corrigir. Só propõe outro falante quando o contexto mostrar outro falante com clareza.
+3. EM DÚVIDA: se o falante atual for plausível, ou se não houver um falante claro, mantém o falante atual (responde com o nome atual, ou "narrator" se for esse o atual).
+4. DIÁLOGOS EMBUTIDOS (Clássicos): Se o diálogo estiver "escondido" no meio de um parágrafo do narrador (ex: "Ele olhou para o céu, 'que belo dia', pensou ele..."), analisa as pistas contextuais (verbos dicendi como "disse ele", "perguntou ela", "exclamou a diretora") para encontrar o falante correto.
+5. ASPAS FALSAS: Se as aspas envolverem apenas uma palavra para ironia ou conceito (ex: "Ele era um 'génio'"), considera como "narrator".
+6. NARRADOR: Se o falante atual for "narrator" e não houver um falante claro e inequívoco, usa "narrator".
 
 EXCERTOS:
 {excerpts_block}
@@ -107,7 +192,7 @@ def get_ollama_response_batch(
         "required": ["respostas"]
     }
     try:
-        resp = requests.post(
+        resp = llm_post(
             f"{ollama_url}/api/generate",
             json={
                 "model": model_name,
@@ -285,6 +370,13 @@ def revise_analysis(
     ênfase entre aspas que a auditoria propõe passar a narração).
 
     Bug 5 fix: trabalhar sobre uma cópia dos segmentos para não mutar a lista original.
+
+    Cada excerto é enviado com o falante atual e até dois segmentos vizinhos
+    antes/depois (tipo, falante e texto), para o modelo confirmar a atribuição
+    em vez de adivinhar. Um segmento `type == "dialogue"` (ou sem tipo) já
+    atribuído a uma personagem nunca passa a `narrator` nesta revisão; só as
+    linhas no narrador podem ganhar falante. As tags (`dialogue_tag`) podem
+    continuar a passar a `narrator`.
     """
     if log_fn is None:
         log_fn = logger.info
@@ -316,6 +408,7 @@ def revise_analysis(
         text = str(seg.get("text") or "").strip()
         if not text:
             continue
+        seg_type = str(seg.get("type") or "").strip().lower()
         if only_narrator:
             # Correção assistida: só interessam falas que ficaram sem voz.
             # O tipo já diz que é diálogo — depois do pós-processamento o
@@ -324,13 +417,20 @@ def revise_analysis(
             # para o modelo não trocar um "disse ele" por um falante.
             if str(seg.get("character_id") or "narrator") not in ("", "narrator"):
                 continue
-            if str(seg.get("type") or "").lower() not in ("", "dialogue"):
+            if seg_type not in ("", "dialogue"):
                 continue
             candidates.append((idx, seg))
             continue
         if len(text) < 10:
             continue
-        if dialogue_pattern.search(text):
+        # O tipo `dialogue` já diz que é fala. O texto chega aqui sem as
+        # aspas/travessões originais sempre que o splitter ou o modelo o
+        # limpa (com o Basalt acontecia em quase todas as falas), por isso a
+        # pontuação não pode ser obrigatória: fica como sinal extra, para
+        # segmentos sem tipo ou com diálogo embutido em narração (análises
+        # antigas). Com o Ollama os travessões ficavam no texto; com o
+        # Basalt não, e a revisão via 1 fala em vez de todas.
+        if seg_type == "dialogue" or dialogue_pattern.search(text):
             candidates.append((idx, seg))
 
     log_fn(f"🔍 A revisar atribuição de falas em {len(candidates)} segmentos com diálogo...")
@@ -398,6 +498,14 @@ def revise_analysis(
 
     for batch_num, batch in enumerate(batches):
         items = [(local_i, seg.get("text", "")) for local_i, (idx, seg) in enumerate(batch)]
+        local_contexts = {
+            local_i: build_segment_context(segments, idx, characters)
+            for local_i, (idx, _seg) in enumerate(batch)
+        }
+        local_current = {
+            local_i: _speaker_label(seg.get("character_id") or "narrator", characters)
+            for local_i, (_idx, seg) in enumerate(batch)
+        }
         if audit_hints:
             local_hints = {
                 local_i: audit_hints[idx]
@@ -406,10 +514,12 @@ def revise_analysis(
             }
         else:
             local_hints = {}
-        if local_hints:
-            prompt = build_speaker_prompt_batch(items, names, hints=local_hints)
-        else:
-            prompt = build_speaker_prompt_batch(items, names)
+        prompt = build_speaker_prompt_batch(
+            items, names,
+            hints=local_hints or None,
+            contexts=local_contexts,
+            current_speakers=local_current,
+        )
         batch_results = get_ollama_response_batch(
             prompt, ollama_url, model_name, n_items=len(batch), num_ctx=num_ctx
         )
@@ -422,7 +532,11 @@ def revise_analysis(
         for local_i in missing_local_ids:
             idx, seg = batch[local_i]
             text = seg.get("text", "")
-            prompt_single = build_speaker_prompt(text, names)
+            prompt_single = build_speaker_prompt(
+                text, names,
+                context=local_contexts.get(local_i, ""),
+                current_speaker=local_current.get(local_i, ""),
+            )
             resposta = get_ollama_response(prompt_single, ollama_url, model_name, num_ctx=num_ctx)
             if resposta:
                 batch_results[local_i] = resposta
@@ -444,6 +558,14 @@ def revise_analysis(
                             break
 
             if suggested_id and suggested_id != current_id:
+                seg_type = str(seg.get("type") or "").strip().lower()
+                if (suggested_id == "narrator" and seg_type in ("", "dialogue")
+                        and str(current_id or "narrator") != "narrator"):
+                    log_fn(
+                        f"   ↩️ Segmento {idx}: '{current_id}' → 'narrator' ignorado "
+                        "(uma fala não passa a narrator)"
+                    )
+                    continue
                 log_fn(f"   ✏️ Segmento {idx}: '{current_id}' → '{suggested_id}' (modelo sugeriu '{resposta}')")
                 corrections[idx] = suggested_id
 

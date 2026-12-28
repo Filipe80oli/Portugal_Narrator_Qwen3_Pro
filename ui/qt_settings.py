@@ -16,6 +16,8 @@ from PyQt6.QtWidgets import (
 
 from config.settings import (
     DEFAULT_OLLAMA_MODEL, PROJECT_ROOT, AI_KEY_SETTINGS, AUDITORIA_MOTOR_DEFAULT,
+    LLM_BACKEND_DEFAULT, BASALT_BASE_URL, BASALT_INSTALL_DIR,
+    BASALT_CONFIG_FILE, BASALT_MODEL_DEFAULT,
 )
 from core.pauses import PAUSE_KEYS, PAUSE_LABELS
 from tts.engines import ENGINE_IDS, ENGINE_LABELS
@@ -66,6 +68,7 @@ class QtSettingsDialog(QDialog):
         title.setStyleSheet("font-size:16px;font-weight:600;color:#e8e8f2;")
         form.addWidget(title)
 
+        self._add_analysis_backend(form)
         self._add_model_selector(form)
         self._add_engine_selector(form)
 
@@ -130,7 +133,7 @@ class QtSettingsDialog(QDialog):
         vozes_note.setStyleSheet("color:#9a9ab5;font-size:11px;")
         form.addWidget(vozes_note)
 
-        self._add_checkbox(form, "Revisão automática de falas (Ollama)", "auto_revise")
+        self._add_checkbox(form, "Revisão automática de falas (modelo local)", "auto_revise")
         self._add_checkbox(form, "Modo de teste (apenas 3 capítulos ou 30k caracteres)", "test_mode")
 
         gemini_header = QLabel("Auditoria da análise com Gemini")
@@ -209,9 +212,90 @@ class QtSettingsDialog(QDialog):
         buttons.addWidget(btn_save)
         outer.addLayout(buttons)
 
+    def _add_analysis_backend(self, form):
+        """Escolha do motor de análise: Ollama (por omissão) ou Basalt."""
+        from core import llm_backend as lb
+
+        box = QWidget()
+        v = QVBoxLayout(box)
+        v.setContentsMargins(0, 6, 0, 6)
+        v.addWidget(QLabel("Motor de análise (LLM local):"))
+        self.backend_combo = QComboBox()
+        self._backend_by_label = {"Ollama": "ollama", "Basalt": "basalt"}
+        self._label_by_backend = {k: v_ for v_, k in self._backend_by_label.items()}
+        self.backend_combo.addItems(list(self._backend_by_label))
+        current = lb.normalize_backend(
+            self.settings.get("llm_backend", LLM_BACKEND_DEFAULT)
+        )
+        self.backend_combo.setCurrentText(self._label_by_backend[current])
+        v.addWidget(self.backend_combo)
+        note = QLabel(
+            "O Ollama usa a API local (/api/generate); o Basalt "
+            "(github.com/dunkman/Basalt-Ampere) usa a API OpenAI "
+            "(/v1/chat/completions) do servidor instalado. O motor escolhido "
+            "faz a análise, a revisão de falas, a atribuição contextual e a "
+            "análise de sons."
+        )
+        note.setWordWrap(True)
+        note.setStyleSheet("color:#9a9ab5;font-size:11px;")
+        v.addWidget(note)
+        form.addWidget(box)
+
+        self._add_entry(form, "Endereço do Basalt (API OpenAI):", "basalt_base_url")
+        self._add_entry(form, "Pasta do Basalt (bin/basalt.exe):", "basalt_install_dir")
+        self._add_entry(form, "Config do Basalt (relativo à pasta):", "basalt_config")
+        self._add_entry(form, "Chave API do Basalt (opcional):", "basalt_api_key",
+                        password=True)
+        self._add_checkbox(form, "Arrancar o Basalt se não estiver a correr",
+                           "basalt_auto_start")
+
+        bbox = QWidget()
+        bv = QVBoxLayout(bbox)
+        bv.setContentsMargins(0, 4, 0, 4)
+        bv.addWidget(QLabel("Modelo Basalt (alias; automático = 1.º do servidor):"))
+        self.basalt_model_combo = QComboBox()
+        self.basalt_model_combo.setEditable(True)
+        self._basalt_auto_label = "(automático — 1.º modelo do servidor)"
+        saved = str(self.settings.get("basalt_model") or "")
+        choices = [self._basalt_auto_label] + ([saved] if saved else [])
+        try:
+            installed = lb.discover_basalt_model(
+                str(self.settings.get("basalt_install_dir") or "").strip() or None
+            )
+        except Exception:  # noqa: BLE001
+            installed = ""
+        for name in (installed, BASALT_MODEL_DEFAULT):
+            if name and name not in choices:
+                choices.append(name)
+        try:
+            base = (str(self.settings.get("basalt_base_url") or "").strip()
+                    or BASALT_BASE_URL)
+            key = str(self.settings.get("basalt_api_key") or "")
+            for name in lb.basalt_list_models(timeout=2, base_url=base, api_key=key):
+                if name not in choices:
+                    choices.append(name)
+        except Exception:  # noqa: BLE001 — servidor em baixo: fica o guardado
+            pass
+        self.basalt_model_combo.addItems(choices)
+        self.basalt_model_combo.setCurrentText(saved or self._basalt_auto_label)
+        bv.addWidget(self.basalt_model_combo)
+        note2 = QLabel(
+            "O id é o nome que o Basalt lista em /v1/models (o alias do "
+            "basalt_config.json ou o nome do modelo). «Automático» usa o 1.º "
+            "da lista; o modelo Ollama e os seus perfis ficam guardados para "
+            "quando voltares ao Ollama."
+        )
+        note2.setWordWrap(True)
+        note2.setStyleSheet("color:#9a9ab5;font-size:11px;")
+        bv.addWidget(note2)
+        form.addWidget(bbox)
+
     def _add_model_selector(self, form):
-        from core.ollama_analyzer import get_ollama_models
-        models = get_ollama_models("http://localhost:11434") or [DEFAULT_OLLAMA_MODEL]
+        from core import llm_backend as lb
+        try:
+            models = lb.list_ollama_models("http://localhost:11434") or [DEFAULT_OLLAMA_MODEL]
+        except Exception:  # noqa: BLE001 — Ollama em baixo: fica o default
+            models = [DEFAULT_OLLAMA_MODEL]
 
         box = QWidget()
         v = QVBoxLayout(box)
@@ -286,8 +370,9 @@ class QtSettingsDialog(QDialog):
         v.addWidget(self.engine_combo)
 
         note = QLabel(
-            "A análise (personagens/emoção) é sempre do Ollama; o motor só lê o "
-            "texto. Kokoro não tem voz PT-PT nativa; o XTTS e o VoxCPM2 clonam "
+            "A análise (personagens/emoção) usa o motor local escolhido "
+            "(Ollama ou Basalt); o motor TTS só lê o texto. Kokoro não tem "
+            "voz PT-PT nativa; o XTTS e o VoxCPM2 clonam "
             "as âncoras/vozes do banco (ver README_MOTORES_TTS.md)."
         )
         note.setWordWrap(True)
@@ -529,6 +614,25 @@ class QtSettingsDialog(QDialog):
         # __new__ sem combo).
         # `self.__dict__` e não getattr: num QDialog criado com __new__ (testes)
         # o getattr de um atributo inexistente levanta RuntimeError.
+        backend_combo = self.__dict__.get("backend_combo")
+        if backend_combo is not None:
+            backend_labels = self.__dict__.get("_backend_by_label") or {}
+            self.settings["llm_backend"] = backend_labels.get(
+                backend_combo.currentText(), LLM_BACKEND_DEFAULT
+            )
+        bmodel = self.__dict__.get("basalt_model_combo")
+        if bmodel is not None:
+            text = bmodel.currentText().strip()
+            auto_label = self.__dict__.get("_basalt_auto_label") or ""
+            self.settings["basalt_model"] = (
+                "" if text in ("", auto_label) else text
+            )
+        if not self.settings.get("basalt_base_url"):
+            self.settings["basalt_base_url"] = BASALT_BASE_URL
+        if not self.settings.get("basalt_install_dir"):
+            self.settings["basalt_install_dir"] = BASALT_INSTALL_DIR
+        if not self.settings.get("basalt_config"):
+            self.settings["basalt_config"] = BASALT_CONFIG_FILE
         combo = self.__dict__.get("ai_engine_combo")
         if combo is not None:
             labels = self.__dict__.get("_ai_engine_by_label") or {}

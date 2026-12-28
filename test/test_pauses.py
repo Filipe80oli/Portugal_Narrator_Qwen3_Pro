@@ -122,6 +122,29 @@ class TestApplyPauses(unittest.TestCase):
         apply_pauses(segments, cfg=self.cfg, force=True)
         self.assertEqual(segments[0]["pause_ms"], self.cfg["line"])
 
+    def test_ignored_dialogue_tag_recalculates_previous_pause(self):
+        segments = [
+            seg("— Vou.", "ana", "dialogue"),
+            seg("disse ela.", "narrator", "dialogue_tag"),
+            seg("— Volto.", "rui", "dialogue"),
+        ]
+        apply_pauses(segments, cfg=self.cfg,
+                     ignore_types=("dialogue_tag",))
+        self.assertEqual(segments[0]["pause_kind"], "turn")
+        self.assertEqual(segments[0]["pause_ms"], self.cfg["turn"])
+        self.assertEqual(segments[1]["pause_ms"], 0)
+        self.assertEqual(segments[2]["pause_ms"], 0)
+
+    def test_ignored_tag_at_end_zeroes_previous_audible_pause(self):
+        segments = [
+            seg("— Vou.", "ana", "dialogue"),
+            seg("disse ela.", "narrator", "dialogue_tag"),
+        ]
+        apply_pauses(segments, cfg=self.cfg,
+                     ignore_types=("dialogue_tag",))
+        self.assertEqual(segments[0]["pause_ms"], 0)
+        self.assertEqual(segments[1]["pause_ms"], 0)
+
     def test_config_overrides_and_clamps(self):
         cfg = pause_config({"pauses": {"turn": 999, "chapter": 999999,
                                        "line": "x"}})
@@ -261,6 +284,159 @@ class TestSplitSpeechTag(unittest.TestCase):
         out = apply_pauses(self._split("Ela entrou. — Vou — disse ele."))
         self.assertEqual(out[0]["pause_kind"], "paragraph")
         self.assertEqual(out[0]["pause_ms"], PAUSE_DEFAULTS["paragraph"])
+
+    def test_dialogue_tag_with_dash_stays_tag_and_is_not_merged(self):
+        from core.post_processor import fix_known_errors
+        out = fix_known_errors([
+            {"text": "— Não abria este envelope há mais de trinta anos",
+             "character_id": "carlos", "emotion": "whisper",
+             "type": "dialogue", "pace": 1.0, "pause_ms": 0},
+            {"text": "— murmurou ele.", "character_id": "carlos",
+             "emotion": "neutral", "type": "dialogue_tag",
+             "pace": 1.0, "pause_ms": 0},
+        ], dict(self.chars))
+        self.assertEqual(
+            [s["text"] for s in out],
+            ["Não abria este envelope há mais de trinta anos", "murmurou ele."],
+        )
+        self.assertEqual([s["character_id"] for s in out],
+                         ["carlos", "narrator"])
+        self.assertEqual([s["type"] for s in out],
+                         ["dialogue", "dialogue_tag"])
+
+    def test_dialogue_tag_with_dash_and_narrator_stays_tag(self):
+        from core.post_processor import fix_known_errors
+        out = fix_known_errors([
+            {"text": "— perguntou Inês.", "character_id": "narrator",
+             "emotion": "neutral", "type": "dialogue_tag",
+             "pace": 1.0, "pause_ms": 0},
+        ], dict(self.chars))
+        self.assertEqual([s["text"] for s in out], ["perguntou Inês."])
+        self.assertEqual([s["type"] for s in out], ["dialogue_tag"])
+        self.assertEqual([s["character_id"] for s in out], ["narrator"])
+
+    def test_speech_is_not_merged_with_a_following_tag_typed_dialogue(self):
+        from core.post_processor import fix_known_errors
+        out = fix_known_errors([
+            {"text": "— Boa tarde, trouxe uma coisa",
+             "character_id": "carlos", "emotion": "neutral",
+             "type": "dialogue", "pace": 1.0, "pause_ms": 0},
+            {"text": "disse Carlos.", "character_id": "carlos",
+             "emotion": "neutral", "type": "dialogue",
+             "pace": 1.0, "pause_ms": 0},
+        ], dict(self.chars))
+        self.assertEqual([s["text"] for s in out],
+                         ["Boa tarde, trouxe uma coisa", "disse Carlos."])
+        self.assertEqual([s["type"] for s in out],
+                         ["dialogue", "dialogue_tag"])
+        self.assertEqual([s["character_id"] for s in out],
+                         ["carlos", "narrator"])
+
+    def test_normal_dialogue_cut_mid_sentence_still_merges(self):
+        from core.post_processor import fix_known_errors
+        out = fix_known_errors([
+            {"text": "Ele chegou tarde", "character_id": "carlos",
+             "emotion": "neutral", "type": "dialogue",
+             "pace": 1.0, "pause_ms": 0},
+            {"text": "e fechou a porta.", "character_id": "carlos",
+             "emotion": "neutral", "type": "dialogue",
+             "pace": 1.0, "pause_ms": 0},
+        ], dict(self.chars))
+        self.assertEqual([s["text"] for s in out],
+                         ["Ele chegou tarde e fechou a porta."])
+
+    def test_dialogue_with_reported_speech_is_not_a_tag(self):
+        from core.post_processor import fix_known_errors
+        out = fix_known_errors([
+            {"text": "Disse que não.", "character_id": "carlos",
+             "emotion": "neutral", "type": "dialogue",
+             "pace": 1.0, "pause_ms": 0},
+            {"text": "Disse Carlos que vinha.", "character_id": "carlos",
+             "emotion": "neutral", "type": "dialogue",
+             "pace": 1.0, "pause_ms": 0},
+        ], dict(self.chars))
+        self.assertEqual([s["text"] for s in out],
+                         ["Disse que não.", "Disse Carlos que vinha."])
+        self.assertEqual([s["type"] for s in out], ["dialogue", "dialogue"])
+
+    def test_dialogue_tag_composite_with_two_dashes_is_still_split(self):
+        from core.post_processor import fix_known_errors
+        out = fix_known_errors([
+            {"text": "— Olá — disse ela.", "character_id": "carlos",
+             "emotion": "neutral", "type": "dialogue_tag",
+             "pace": 1.0, "pause_ms": 0},
+        ], dict(self.chars))
+        self.assertEqual([s["text"] for s in out], ["Olá", "disse ela."])
+        self.assertEqual([s["type"] for s in out],
+                         ["dialogue", "dialogue_tag"])
+        self.assertEqual([s["character_id"] for s in out],
+                         ["carlos", "narrator"])
+
+    def test_role_possessive_and_no_period_tags_are_not_merged(self):
+        from core.post_processor import fix_known_errors
+        for tag in ("perguntou o velho.", "murmurou ele"):
+            out = fix_known_errors([
+                {"text": "— Não abria este envelope há mais de trinta anos",
+                 "character_id": "carlos", "emotion": "neutral",
+                 "type": "dialogue", "pace": 1.0, "pause_ms": 0},
+                {"text": tag, "character_id": "carlos",
+                 "emotion": "neutral", "type": "dialogue",
+                 "pace": 1.0, "pause_ms": 0},
+            ], dict(self.chars))
+            self.assertEqual(
+                [s["text"] for s in out],
+                ["Não abria este envelope há mais de trinta anos", tag],
+                tag,
+            )
+            self.assertEqual([s["type"] for s in out],
+                             ["dialogue", "dialogue_tag"], tag)
+            self.assertEqual([s["character_id"] for s in out],
+                             ["carlos", "narrator"], tag)
+        # «disse a minha mãe.» tem possessivo de 1.ª pessoa: a etiqueta
+        # mantém o falante original (voz narrativa em 1.ª pessoa), mas
+        # continua separada da fala.
+        out = fix_known_errors([
+            {"text": "— Não abria este envelope há mais de trinta anos",
+             "character_id": "carlos", "emotion": "neutral",
+             "type": "dialogue", "pace": 1.0, "pause_ms": 0},
+            {"text": "disse a minha mãe.", "character_id": "carlos",
+             "emotion": "neutral", "type": "dialogue",
+             "pace": 1.0, "pause_ms": 0},
+        ], dict(self.chars))
+        self.assertEqual(
+            [s["text"] for s in out],
+            ["Não abria este envelope há mais de trinta anos",
+             "disse a minha mãe."],
+        )
+        self.assertEqual([s["type"] for s in out],
+                         ["dialogue", "dialogue_tag"])
+
+    def test_clitic_me_in_speech_is_not_first_person_narration(self):
+        from core.post_processor import fix_known_errors
+        out = fix_known_errors([
+            {"text": "Como sabe da carta?", "character_id": "carlos",
+             "emotion": "neutral", "type": "dialogue",
+             "pace": 1.0, "pause_ms": 0},
+            {"text": "A Marta contou-me. Disse que o senhor Candeias ficou "
+                     "muito nervoso.", "character_id": "narrator",
+             "emotion": "neutral", "type": "dialogue",
+             "pace": 1.0, "pause_ms": 0},
+            {"text": "Ele não ficou nervoso.", "character_id": "carlos",
+             "emotion": "neutral", "type": "dialogue",
+             "pace": 1.0, "pause_ms": 0},
+        ], dict(self.chars))
+        self.assertEqual(out[1]["character_id"], "narrator")
+
+    def test_capitalised_short_reply_is_not_a_tag(self):
+        from core.post_processor import fix_known_errors
+        out = fix_known_errors([
+            {"text": "Disse Carlos.", "character_id": "carlos",
+             "emotion": "neutral", "type": "dialogue",
+             "pace": 1.0, "pause_ms": 0},
+        ], dict(self.chars))
+        self.assertEqual([s["text"] for s in out], ["Disse Carlos."])
+        self.assertEqual([s["type"] for s in out], ["dialogue"])
+        self.assertEqual([s["character_id"] for s in out], ["carlos"])
 
 
 class TestSettingsSave(unittest.TestCase):

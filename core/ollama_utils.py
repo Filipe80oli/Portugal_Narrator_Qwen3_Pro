@@ -22,6 +22,11 @@ def ensure_ollama_server(base_url: str) -> bool:
     Verifica se o servidor Ollama está a correr. 
     Se não estiver, tenta arrancá-lo automaticamente em background.
     """
+    from core import llm_backend
+    if llm_backend.active_backend() == llm_backend.BASALT:
+        # O Basalt é outro servidor: /health e `bin\basalt.exe serve`.
+        return llm_backend.ensure_basalt_server()
+
     try:
         # 1. Tenta comunicar com a API (timeout curto)
         requests.get(f"{base_url}/api/tags", timeout=2)
@@ -110,6 +115,13 @@ async def wait_for_model_async(
     modelo sempre que o contexto muda; aquecer a 2048 e analisar a 16384 custa
     um segundo carregamento completo (≈2 min num 27B).
     """
+    from core import llm_backend
+    if llm_backend.active_backend() == llm_backend.BASALT:
+        return await _wait_for_basalt_model(
+            base_url, model_name, max_wait=max_wait,
+            check_interval=check_interval, progress_callback=progress_callback,
+        )
+
     _ensure_aiohttp()
     start_time = time.time()
     last_status = None
@@ -172,6 +184,56 @@ async def wait_for_model_async(
 # ═══════════════════════════════════════════════════════════════════════════════
 # FUNÇÕES AUXILIARES (INTERNAS)
 # ═══════════════════════════════════════════════════════════════════════════════
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# BASALT: ESPERAR PELO MODELO
+# ═══════════════════════════════════════════════════════════════════════════════
+
+async def _wait_for_basalt_model(
+    base_url: str,
+    model_name: str,
+    max_wait: int = 300,
+    check_interval: int = 3,
+    progress_callback=None,
+) -> bool:
+    """Como `wait_for_model_async`, para o servidor Basalt.
+
+    O Basalt carrega o modelo ao primeiro pedido; `/health` diz `loaded` e
+    `loading`. O pedido mínimo de warmup corre numa thread e o estado é lido
+    até o modelo ficar pronto (ou acabar o tempo).
+    """
+    from core import llm_backend
+
+    start_time = time.time()
+    if progress_callback:
+        progress_callback(0.05, f"A verificar/carregar {model_name}...")
+    logger.info(f"⏳ A verificar / carregar modelo {model_name} no Basalt...")
+
+    warmup_task = asyncio.create_task(
+        asyncio.to_thread(llm_backend.basalt_warmup, model_name, 600)
+    )
+    try:
+        while (time.time() - start_time) < max_wait:
+            health = await asyncio.to_thread(llm_backend.basalt_health)
+            if health is not None and health.get("loaded"):
+                if progress_callback:
+                    progress_callback(0.3, f"{model_name} pronto!")
+                logger.info(f"✅ Modelo {model_name} carregado no Basalt.")
+                return True
+            elapsed = time.time() - start_time
+            progress = min(0.3, 0.05 + 0.25 * (elapsed / max_wait))
+            if progress_callback:
+                progress_callback(progress, f"A carregar {model_name}... ({int(elapsed)}s)")
+            await asyncio.sleep(check_interval)
+        logger.warning(
+            f"⏰ Timeout: {model_name} não ficou pronto em {max_wait}s. "
+            "Continuando mesmo assim."
+        )
+        return False
+    finally:
+        if not warmup_task.done():
+            warmup_task.cancel()
+
 
 async def _get_model_status(base_url: str, model_name: str) -> str:
     """

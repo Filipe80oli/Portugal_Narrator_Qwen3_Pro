@@ -3,7 +3,6 @@
 
 import gc
 import logging
-import requests
 
 logger = logging.getLogger(__name__)
 
@@ -12,26 +11,28 @@ logger = logging.getLogger(__name__)
 
 def unload_ollama(ollama_base_url: str, model_name: str, log_fn=None) -> bool:
     """
-    Força o Ollama a libertar a VRAM do modelo carregado.
-    Usa keep_alive=0 para descarregar imediatamente.
-    Retorna True se bem-sucedido.
+    Força o motor local ativo (Ollama ou Basalt) a libertar a VRAM do modelo
+    carregado. No Ollama usa keep_alive=0; no Basalt o adaptador chama
+    /v1/unload. Retorna True se bem-sucedido.
     """
     log = log_fn or logger.info
     try:
-        log(f"🧹 A libertar VRAM do Ollama ({model_name})...")
-        r = requests.post(
+        from core import llm_backend
+        label = llm_backend.backend_label()
+        log(f"🧹 A libertar VRAM do {label} ({model_name})...")
+        r = llm_backend.llm_post(
             f"{ollama_base_url}/api/generate",
             json={"model": model_name, "keep_alive": 0},
             timeout=30,
         )
         if r.status_code in (200, 204):
-            log("✅ Ollama VRAM libertada.")
+            log(f"✅ {label} VRAM libertada.")
             return True
         else:
-            log(f"⚠️ Ollama respondeu {r.status_code} ao unload.")
+            log(f"⚠️ {label} respondeu {r.status_code} ao unload.")
             return False
     except Exception as e:
-        log(f"⚠️ Não foi possível descarregar Ollama: {e}")
+        log(f"⚠️ Não foi possível descarregar o modelo: {e}")
         return False
 
 

@@ -1,0 +1,661 @@
+# core/llm_backend.py
+# ─── Motor de análise local: Ollama ou Basalt ────────────────────────────────
+# O projeto fala com o modelo local através da API do Ollama (/api/generate).
+# O Basalt (github.com/dunkman/Basalt-Ampere) é outro servidor local, mas fala
+# a API OpenAI (/v1/chat/completions, /v1/models, /health, /v1/unload).
+#
+# Este módulo é o único sítio que sabe isso: `llm_post` recebe o mesmo pedido
+# no formato Ollama que o resto do código já constrói e:
+#   - com o motor "ollama" (por omissão), faz exatamente o POST de sempre;
+#   - com o motor "basalt", traduz o pedido para a API OpenAI, envia-o ao
+#     servidor Basalt e devolve uma resposta com a forma da do Ollama
+#     (`{"response": ...}`), para nada mais mudar.
+#
+# A escolha vive nas definições (`llm_backend` em config/user_settings.json);
+# a app aplica-a com `configure(settings)`.
+#
+# Com `basalt_model` vazio nas definições (automático), o id do modelo vem
+# de `/v1/models` (o alias do config ou o nome do modelo); o nome do único
+# `.basalt` instalado serve só para arrancar o servidor sem config.
+
+from __future__ import annotations
+
+import json
+import logging
+import os
+import re
+import subprocess
+import threading
+import time
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+
+import requests
+
+from config.settings import (
+    BASALT_AUTO_START,
+    BASALT_BASE_URL,
+    BASALT_CONFIG_FILE,
+    BASALT_INSTALL_DIR,
+    BASALT_MODEL_DEFAULT,
+    DEFAULT_OLLAMA_MODEL,
+    LLM_BACKEND_DEFAULT,
+    LLM_BACKEND_LABELS,
+)
+
+logger = logging.getLogger(__name__)
+
+OLLAMA = "ollama"
+BASALT = "basalt"
+LABELS = dict(LLM_BACKEND_LABELS)
+
+
+def _defaults() -> Dict[str, Any]:
+    return {
+        "backend": OLLAMA,
+        "basalt_base_url": BASALT_BASE_URL.rstrip("/"),
+        "basalt_model": BASALT_MODEL_DEFAULT,
+        "basalt_install_dir": BASALT_INSTALL_DIR,
+        "basalt_config": BASALT_CONFIG_FILE,
+        "basalt_auto_start": bool(BASALT_AUTO_START),
+        "basalt_api_key": "",
+    }
+
+
+_lock = threading.Lock()
+_state: Optional[Dict[str, Any]] = None
+
+
+def normalize_backend(value: Any) -> str:
+    """'basalt' (sem distinguir maiúsculas/espaços) ou 'ollama'."""
+    text = str(value or "").strip().lower()
+    return BASALT if text == BASALT else OLLAMA
+
+
+def discover_basalt_model(install_dir: Optional[str] = None) -> str:
+    """O único `.basalt` da pasta `models/` do Basalt (nome do ficheiro), ou "".
+
+    Serve para arrancar o servidor sem `basalt_config.json`
+    (`basalt serve models/NOME.basalt`) e como sugestão na UI. Não é o
+    id de `/v1/models` (esse é o alias do config, ou o nome do modelo
+    lido do ficheiro): esse vem sempre do servidor.
+    """
+    base = str(install_dir or configuration()["basalt_install_dir"] or "").strip()
+    if not base:
+        return ""
+    try:
+        files = sorted((Path(base) / "models").glob("*.basalt"))
+    except OSError:
+        return ""
+    return files[0].name if len(files) == 1 else ""
+
+
+def configure(settings: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    """Fixa o motor ativo a partir das definições (ou repõe os defaults)."""
+    global _state
+    data = _defaults()
+    source = settings if isinstance(settings, dict) else {}
+    data["backend"] = normalize_backend(source.get("llm_backend", LLM_BACKEND_DEFAULT))
+    base = str(source.get("basalt_base_url") or "").strip() or BASALT_BASE_URL
+    data["basalt_base_url"] = base.rstrip("/")
+    # Vazio = automático (o 1.º modelo que o servidor listar).
+    data["basalt_model"] = str(source.get("basalt_model") or "").strip()
+    data["basalt_install_dir"] = (
+        str(source.get("basalt_install_dir") or "").strip() or BASALT_INSTALL_DIR
+    )
+    data["basalt_config"] = (
+        str(source.get("basalt_config") or "").strip() or BASALT_CONFIG_FILE
+    )
+    data["basalt_auto_start"] = bool(source.get("basalt_auto_start", BASALT_AUTO_START))
+    data["basalt_api_key"] = str(source.get("basalt_api_key") or "").strip()
+    with _lock:
+        _state = data
+    return dict(data)
+
+
+def reset_configuration() -> None:
+    """Volta ao estado por omissão (Ollama). Usado nos testes."""
+    global _state
+    with _lock:
+        _state = None
+
+
+def configuration() -> Dict[str, Any]:
+    with _lock:
+        return dict(_state) if _state is not None else _defaults()
+
+
+def active_backend() -> str:
+    return configuration()["backend"]
+
+
+def backend_label() -> str:
+    return LABELS.get(active_backend(), active_backend())
+
+
+def model_from_settings(settings: Optional[Dict[str, Any]]) -> str:
+    """Modelo guardado nas definições do motor escolhido (ou o default)."""
+    source = settings if isinstance(settings, dict) else {}
+    if normalize_backend(source.get("llm_backend", LLM_BACKEND_DEFAULT)) == BASALT:
+        # "" = automático: usa-se o 1.º modelo que o servidor listar.
+        return str(source.get("basalt_model") or "").strip()
+    return str(source.get("ollama_model") or "").strip() or DEFAULT_OLLAMA_MODEL
+
+
+def fallback_model(settings: Optional[Dict[str, Any]] = None) -> str:
+    """Modelo a mostrar quando o servidor não responde."""
+    if settings is not None:
+        source = settings if isinstance(settings, dict) else {}
+        if normalize_backend(source.get("llm_backend", LLM_BACKEND_DEFAULT)) == BASALT:
+            return (str(source.get("basalt_model") or "").strip()
+                    or BASALT_MODEL_DEFAULT)
+        return str(source.get("ollama_model") or "").strip() or DEFAULT_OLLAMA_MODEL
+    cfg = configuration()
+    if cfg["backend"] == BASALT:
+        return cfg["basalt_model"] or BASALT_MODEL_DEFAULT
+    return DEFAULT_OLLAMA_MODEL
+
+
+def load_user_settings() -> Dict[str, Any]:
+    """Lê config/user_settings.json sem importar a GUI (para as ferramentas CLI)."""
+    path = Path(__file__).resolve().parent.parent / "config" / "user_settings.json"
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except Exception:  # noqa: BLE001 — sem ficheiro/ilegível: defaults
+        return {}
+
+
+# ═══════════════════════════════════════════════════════════════════════════
+# RESPOSTA COM A FORMA DA DO OLLAMA
+# ═══════════════════════════════════════════════════════════════════════════
+class LLMResponse:
+    """Mínimo de `requests.Response` que o projeto usa (status/json/raise)."""
+
+    def __init__(self, status_code: int, payload: Optional[Dict[str, Any]] = None,
+                 text: str = ""):
+        self.status_code = int(status_code)
+        self._payload = payload
+        self.text = text or ""
+        self.ok = 200 <= self.status_code < 400
+
+    def json(self) -> Dict[str, Any]:
+        return self._payload if isinstance(self._payload, dict) else {}
+
+    def raise_for_status(self) -> None:
+        if self.status_code >= 400:
+            raise requests.HTTPError(
+                f"HTTP {self.status_code}: {self.text[:300]}", response=self
+            )
+
+
+# ═══════════════════════════════════════════════════════════════════════════
+# TRADUÇÃO OLLAMA -> OPENAI (Basalt)
+# ═══════════════════════════════════════════════════════════════════════════
+def _choose_model(payload_model: Any, override: Optional[str] = None) -> str:
+    """Alias do Basalt para o pedido.
+
+    O nome que vem do código é, em regra, o modelo do motor ativo: quando a
+    app está no Basalt já é um id de `/v1/models` (o alias do config ou o
+    nome do modelo). Uma tag do Ollama (`gemma4:26b` — tem `:`) ou vazio
+    usa o modelo guardado nas definições (`basalt_model`), ou o default.
+    """
+    cfg = configuration()
+    name = str(override or payload_model or "").strip()
+    saved = str(cfg.get("basalt_model") or "").strip()
+    if name and name != DEFAULT_OLLAMA_MODEL and ":" not in name:
+        return name
+    return saved or BASALT_MODEL_DEFAULT
+
+
+def _response_format(fmt: Any) -> Optional[Dict[str, Any]]:
+    """`format` do Ollama (JSON schema ou "json") -> `response_format` OpenAI."""
+    if fmt is None:
+        return None
+    if isinstance(fmt, dict) and fmt:
+        # A gramática do Basalt quer um schema com `properties` na raiz; um
+        # schema só com `additionalProperties` (aliases) vai como json_object
+        # e a instrução do prompt garante a forma.
+        if fmt.get("type") == "object" and isinstance(fmt.get("properties"), dict):
+            return {
+                "type": "json_schema",
+                "json_schema": {"name": "resposta", "schema": fmt},
+            }
+        return {"type": "json_object"}
+    return {"type": "json_object"}
+
+
+def translate_payload(payload: Dict[str, Any],
+                      model: Optional[str] = None) -> Dict[str, Any]:
+    """Converte um pedido `/api/generate` do Ollama no pedido OpenAI do Basalt."""
+    payload = payload if isinstance(payload, dict) else {}
+    options = payload.get("options") if isinstance(payload.get("options"), dict) else {}
+
+    messages: List[Dict[str, str]] = []
+    raw_messages = payload.get("messages")
+    if isinstance(raw_messages, list) and raw_messages:
+        for msg in raw_messages:
+            if isinstance(msg, dict):
+                item = {
+                    "role": str(msg.get("role") or "user"),
+                    "content": str(msg.get("content") or ""),
+                }
+                messages.append(item)
+    else:
+        system = payload.get("system")
+        if system:
+            messages.append({"role": "system", "content": str(system)})
+        messages.append({"role": "user", "content": str(payload.get("prompt") or "")})
+
+    out: Dict[str, Any] = {
+        "model": _choose_model(payload.get("model"), model),
+        "messages": messages,
+        "stream": False,
+    }
+
+    fmt = _response_format(payload.get("format"))
+    if fmt is not None:
+        out["response_format"] = fmt
+
+    # `think: false` (Qwen/gemma com raciocínio) = reasoning_effort "none"
+    # no Basalt. Sem isto o modelo pode gastar max_tokens a pensar.
+    if payload.get("think") is False:
+        out["reasoning_effort"] = "none"
+
+    if options.get("temperature") is not None:
+        try:
+            out["temperature"] = float(options["temperature"])
+        except (TypeError, ValueError):
+            pass
+    if options.get("num_predict") is not None:
+        try:
+            limit = int(options["num_predict"])
+            if limit > 0:
+                out["max_tokens"] = limit
+        except (TypeError, ValueError):
+            pass
+    for key in ("top_k", "top_p", "min_p", "seed",
+                "presence_penalty", "frequency_penalty"):
+        if options.get(key) is not None:
+            out[key] = options[key]
+    # No Ollama chama-se repeat_penalty; no Basalt, repetition_penalty.
+    if options.get("repeat_penalty") is not None:
+        out["repetition_penalty"] = options["repeat_penalty"]
+    # num_ctx, mirostat, top_k fora de gama: o Basalt define o contexto no
+    # config do modelo e não aceita mirostat; ficam de fora de propósito.
+    if isinstance(payload.get("stop"), list) and payload["stop"]:
+        out["stop"] = payload["stop"]
+    return out
+
+
+def _is_unload(payload: Dict[str, Any]) -> bool:
+    """`keep_alive: 0` sem prompt é o pedido de descarregar o modelo."""
+    if payload.get("prompt") or payload.get("messages"):
+        return False
+    keep = payload.get("keep_alive")
+    if isinstance(keep, str):
+        keep = keep.strip()
+    return str(keep) == "0"
+
+
+def _basalt_headers() -> Dict[str, str]:
+    key = configuration().get("basalt_api_key") or ""
+    return {"Authorization": f"Bearer {key}"} if key else {}
+
+
+def _safe_json(resp: Any) -> Any:
+    try:
+        return resp.json()
+    except Exception:  # noqa: BLE001
+        return None
+
+
+_CTX_LIMIT_RE = re.compile(r"at most\s+(\d+)\s+here", re.IGNORECASE)
+_CTX_USAGE_RE = re.compile(
+    r"prompt\s*\((\d+)\s*tokens?\).*?context\s*\((\d+)", re.IGNORECASE | re.DOTALL
+)
+
+
+def _max_tokens_after_context_400(resp: Any, current: int) -> Optional[int]:
+    """Novo `max_tokens` quando o Basalt recusa o pedido por exceder o contexto.
+
+    O Basalt recusa (HTTP 400) um pedido cujo prompt + max_tokens não cabe no
+    contexto do modelo, e diz quanto cabe: «Send a smaller max_tokens (at most
+    N here)». Sem isto, um `num_predict` pensado para o Ollama maior do que o
+    contexto do modelo Basalt (ex.: 7936 num modelo de 8192 tokens) fazia
+    falhar todos os blocos da análise.
+    """
+    text = str(getattr(resp, "text", "") or "")
+    data = _safe_json(resp)
+    if isinstance(data, dict):
+        err = data.get("error")
+        if isinstance(err, dict):
+            text += "\n" + str(err.get("message") or "")
+        elif err:
+            text += "\n" + str(err)
+    limit: Optional[int] = None
+    m = _CTX_LIMIT_RE.search(text)
+    if m:
+        limit = int(m.group(1))
+    else:
+        m = _CTX_USAGE_RE.search(text)
+        if m:
+            limit = int(m.group(2)) - int(m.group(1))
+    if limit is None or limit < 1 or limit >= current:
+        return None
+    return limit
+
+
+def basalt_post(payload: Dict[str, Any], timeout: float = 300) -> LLMResponse:
+    """Envia `payload` (formato Ollama) ao Basalt e devolve resposta estilo Ollama."""
+    cfg = configuration()
+    url = cfg["basalt_base_url"].rstrip("/") + "/v1/chat/completions"
+    request = translate_payload(payload)
+    headers = _basalt_headers()
+    resp = requests.post(url, json=request, headers=headers, timeout=timeout)
+    if resp.status_code == 400 and request.get("max_tokens"):
+        try:
+            current = int(request["max_tokens"])
+        except (TypeError, ValueError):
+            current = 0
+        limit = _max_tokens_after_context_400(resp, current) if current > 0 else None
+        if limit:
+            # O `max_tokens` do Ollama não cabe no contexto do modelo Basalt:
+            # repetir com o máximo que o servidor disse caber.
+            request = dict(request, max_tokens=limit)
+            resp = requests.post(url, json=request, headers=headers, timeout=timeout)
+    if resp.status_code != 200:
+        data = _safe_json(resp)
+        text = getattr(resp, "text", "") or ""
+        if not isinstance(data, dict):
+            data = {"error": text[:500]}
+        return LLMResponse(resp.status_code, data, text)
+
+    data = _safe_json(resp)
+    if not isinstance(data, dict):
+        return LLMResponse(502, {"error": "resposta inválida do Basalt"},
+                           getattr(resp, "text", "") or "")
+    choices = data.get("choices") or []
+    choice = choices[0] if choices and isinstance(choices[0], dict) else {}
+    message = choice.get("message") if isinstance(choice.get("message"), dict) else {}
+    content = message.get("content")
+    if content is None:
+        content = ""
+    finish = choice.get("finish_reason")
+    out = {
+        "model": data.get("model") or request.get("model"),
+        "response": str(content),
+        "done": True,
+        "done_reason": "length" if finish == "length" else "stop",
+        "message": {"role": "assistant", "content": str(content)},
+    }
+    return LLMResponse(200, out, "")
+
+
+def basalt_unload(model_name: Optional[str] = None, timeout: float = 30) -> LLMResponse:
+    """Descarrega o modelo do Basalt (liberta a VRAM)."""
+    cfg = configuration()
+    url = cfg["basalt_base_url"].rstrip("/") + "/v1/unload"
+    body: Dict[str, Any] = {}
+    name = str(model_name or "").strip()
+    if name and ":" not in name and name != DEFAULT_OLLAMA_MODEL:
+        body["model"] = name
+    elif cfg.get("basalt_model"):
+        body["model"] = cfg["basalt_model"]
+    resp = requests.post(url, json=body, headers=_basalt_headers(), timeout=timeout)
+    if resp.status_code == 200:
+        return LLMResponse(200, {"response": "", "done": True}, getattr(resp, "text", "") or "")
+    data = _safe_json(resp)
+    text = getattr(resp, "text", "") or ""
+    return LLMResponse(resp.status_code, data if isinstance(data, dict) else {"error": text[:500]}, text)
+
+
+def llm_post(url: str, json: Optional[Dict[str, Any]] = None, timeout: float = 300):
+    """POST ao motor ativo.
+
+    Motor Ollama: `requests.post(url, json=..., timeout=...)` exatamente como
+    antes. Motor Basalt: o mesmo pedido (formato Ollama) vai traduzido para
+    `/v1/chat/completions` (ou `/v1/unload` quando é um descarregamento) e a
+    resposta tem a forma da do Ollama (`{"response": texto}`).
+    """
+    payload = json if isinstance(json, dict) else {}
+    if active_backend() != BASALT:
+        return requests.post(url, json=json, timeout=timeout)
+    if _is_unload(payload):
+        return basalt_unload(
+            str(payload.get("model") or ""),
+            timeout=min(float(timeout or 30), 60.0),
+        )
+    return basalt_post(payload, timeout=timeout)
+
+
+# ═══════════════════════════════════════════════════════════════════════════
+# LISTA DE MODELOS / SAÚDE / ARRANQUE
+# ═══════════════════════════════════════════════════════════════════════════
+def basalt_list_models(timeout: float = 10, base_url: Optional[str] = None,
+                       api_key: Optional[str] = None) -> List[str]:
+    """Aliases dos modelos do servidor Basalt (GET /v1/models)."""
+    cfg = configuration()
+    base = str(base_url or cfg["basalt_base_url"]).rstrip("/")
+    if api_key is None:
+        api_key = cfg.get("basalt_api_key") or ""
+    headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
+    r = requests.get(base + "/v1/models", headers=headers, timeout=timeout)
+    r.raise_for_status()
+    data = r.json()
+    rows = data.get("data") if isinstance(data, dict) else None
+    models: List[str] = []
+    for row in rows or []:
+        if isinstance(row, dict) and row.get("id"):
+            models.append(str(row["id"]))
+    return models
+
+
+# Tempo (s) que o probe espera pelo id estável do Basalt quando
+# `/v1/models` ainda só lista o id transitório do ficheiro (`NOME.basalt`).
+BASALT_ID_WAIT = 5.0
+BASALT_ID_POLL = 0.25
+
+
+def is_transient_basalt_id(model_id: Any) -> bool:
+    """True para o id transitório do ficheiro (`NOME.basalt`) do arranque.
+
+    Com o servidor acabado de arrancar, `/v1/models` lista o nome do ficheiro
+    (`Muse-Glimmer-1.5-30B-NVFP4.basalt`) durante ~2 s e só depois o id
+    estável (o nome do modelo, ou o alias do config).
+    """
+    return str(model_id or "").strip().lower().endswith(".basalt")
+
+
+def confirmed_basalt_model_id(model_name: Optional[str] = None, timeout: float = 5,
+                              wait: float = 0.0,
+                              interval: float = BASALT_ID_POLL) -> Optional[str]:
+    """Id estável do Basalt confirmado por `/v1/models`, ou None.
+
+    Devolve `model_name` se o servidor já o listar como id estável; senão, o
+    único id estável que o servidor listar (o pedido era o id transitório do
+    ficheiro, ou um nome que o servidor já não lista). Nunca devolve um id
+    transitório (`NOME.basalt`) nem um nome que o servidor não lista: nesses
+    casos devolve None.
+
+    Ao arrancar, `/v1/models` mostra primeiro o nome do ficheiro
+    (`NOME.basalt`) e, quando o ficheiro é lido, o nome do modelo (`Nome ...`)
+    ou o alias do config. `wait` > 0 volta a perguntar (de `interval` em
+    `interval`) até `wait` segundos enquanto só houver o id transitório.
+    """
+    name = str(model_name or "").strip()
+    if active_backend() != BASALT:
+        return None
+    deadline = time.monotonic() + max(0.0, float(wait or 0.0))
+    while True:
+        try:
+            ids = basalt_list_models(timeout=timeout)
+        except Exception:  # noqa: BLE001 — sem resposta não há id confirmado
+            return None
+        stable = [m for m in ids if not is_transient_basalt_id(m)]
+        if name and name in stable:
+            return name
+        if len(stable) == 1:
+            return stable[0]
+        # Só o id transitório (servidor a arrancar) ou vários modelos:
+        # espera-se, se houver `wait`, por uma lista com id estável.
+        restante = deadline - time.monotonic()
+        if restante <= 0:
+            return None
+        time.sleep(min(max(0.01, float(interval or 0.0)), restante))
+
+
+def settle_basalt_model_name(model_name: Optional[str] = None, timeout: float = 5,
+                             wait: float = 0.0,
+                             interval: float = BASALT_ID_POLL) -> str:
+    """Id estável do modelo Basalt (o mesmo que `/v1/models` lista agora).
+
+    Com o servidor acabado de arrancar, `/v1/models` mostra primeiro o nome do
+    ficheiro (`NOME.basalt`) e, quando o ficheiro é lido, o nome do modelo
+    (`Nome ...`): o mesmo modelo com dois ids. O cache incremental guarda os
+    resultados pelo id do modelo, por isso uma análise feita com o id do
+    ficheiro não era reaproveitada numa sessão seguinte (com o modelo já
+    carregado). Adota-se o id estável confirmado pelo servidor; sem id
+    confirmado (ver `confirmed_basalt_model_id`), fica o que já havia.
+    """
+    name = str(model_name or "").strip()
+    found = confirmed_basalt_model_id(name, timeout=timeout, wait=wait,
+                                      interval=interval)
+    if not found or found == name:
+        return name
+    logger.info("Modelo Basalt: id '%s' -> '%s' (id do servidor).", name, found)
+    return found
+
+
+def list_ollama_models(base_url: str, timeout: float = 10) -> List[str]:
+    """Modelos do Ollama (GET /api/tags), mesmo com o Basalt ativo.
+
+    As definições usam-no para o seletor "Modelo Ollama", que continua a
+    mostrar a lista do Ollama para se poder voltar ao outro motor.
+    """
+    r = requests.get(f"{base_url}/api/tags", timeout=timeout)
+    r.raise_for_status()
+    return [
+        m["name"] for m in r.json().get("models", [])
+        if isinstance(m, dict) and m.get("name")
+    ]
+
+
+def list_models(base_url: str, timeout: float = 10) -> List[str]:
+    """Modelos do motor ativo (Ollama: /api/tags; Basalt: /v1/models)."""
+    if active_backend() == BASALT:
+        return basalt_list_models(timeout=timeout)
+    return list_ollama_models(base_url, timeout=timeout)
+
+
+def basalt_health(timeout: float = 3) -> Optional[Dict[str, Any]]:
+    """Resposta de /health do Basalt (200 ou 503 a arrancar), ou None."""
+    cfg = configuration()
+    try:
+        r = requests.get(
+            cfg["basalt_base_url"].rstrip("/") + "/health",
+            headers=_basalt_headers(), timeout=timeout,
+        )
+    except Exception:  # noqa: BLE001 — servidor em baixo
+        return None
+    if r.status_code not in (200, 503):
+        return None
+    data = _safe_json(r)
+    return data if isinstance(data, dict) else {}
+
+
+def _basalt_alive(timeout: float = 2) -> bool:
+    url = configuration()["basalt_base_url"].rstrip("/") + "/health"
+    try:
+        r = requests.get(url, timeout=timeout)
+    except requests.exceptions.Timeout:
+        # No Windows uma porta fechada em 127.0.0.1 pode demorar ~2 s a
+        # recusar a ligacao: um timeout curto nao prova que o servidor
+        # esta vivo. Confirma com mais tempo antes de nao o arrancar.
+        try:
+            r = requests.get(url, timeout=max(10.0, timeout))
+        except requests.exceptions.RequestException:
+            return False
+    except requests.exceptions.RequestException:
+        return False
+    return 200 <= r.status_code < 600
+
+
+def ensure_basalt_server(timeout: int = 30, log_fn=None) -> bool:
+    """Confirma o Basalt e arranca `bin/basalt.exe serve --config ...` se preciso."""
+    log = log_fn or logger.info
+    if _basalt_alive():
+        logger.info("✅ Servidor Basalt já está em execução.")
+        return True
+    cfg = configuration()
+    if not cfg.get("basalt_auto_start", True):
+        return False
+
+    install = Path(cfg.get("basalt_install_dir") or BASALT_INSTALL_DIR)
+    exe_name = "basalt.exe" if os.name == "nt" else "basalt"
+    exe = install / "bin" / exe_name
+    conf = Path(cfg.get("basalt_config") or BASALT_CONFIG_FILE)
+    if not conf.is_absolute():
+        conf = install / conf
+    if not exe.is_file():
+        log(f"❌ Basalt não encontrado em {exe}. Confirma a pasta nas Definições.")
+        return False
+    if conf.is_file():
+        args = [str(exe), "serve", "--config", str(conf)]
+    elif str(cfg.get("basalt_config") or BASALT_CONFIG_FILE) == BASALT_CONFIG_FILE:
+        # Sem basalt_config.json: `basalt serve MODELO.basalt` corre o único
+        # modelo da pasta models/ (o id em /v1/models é o nome do ficheiro).
+        model = discover_basalt_model(str(install))
+        if not model:
+            log(f"❌ Config do Basalt não encontrado: {conf}. Cria o "
+                "basalt_config.json com os modelos ou deixa um único "
+                ".basalt na pasta models/.")
+            return False
+        args = [str(exe), "serve", str(install / "models" / model)]
+    else:
+        log(f"❌ Config do Basalt não encontrado: {conf}.")
+        return False
+
+    creation_flags = 0
+    if os.name == "nt":
+        creation_flags = subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP
+    try:
+        subprocess.Popen(
+            args,
+            cwd=str(install),
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            creationflags=creation_flags,
+        )
+    except OSError as exc:
+        log(f"❌ Não foi possível arrancar o Basalt: {exc}")
+        return False
+
+    for _ in range(max(1, int(timeout))):
+        time.sleep(1)
+        if _basalt_alive():
+            logger.info("✅ Servidor Basalt arrancado pela app.")
+            return True
+    log("❌ O servidor Basalt não respondeu. Verifica o config e o terminal.")
+    return False
+
+
+def basalt_warmup(model_name: Optional[str] = None, timeout: float = 600) -> bool:
+    """Pede ao Basalt para carregar o modelo (pedido mínimo, 1 token)."""
+    payload = {
+        "model": model_name or "",
+        "prompt": "ok",
+        "stream": False,
+        "think": False,
+        "options": {"temperature": 0, "num_predict": 1},
+    }
+    try:
+        resp = basalt_post(payload, timeout=timeout)
+    except Exception as exc:  # noqa: BLE001 — não crítico
+        logger.warning("Warmup do Basalt falhou: %s", exc)
+        return False
+    if resp.status_code != 200:
+        logger.warning("Warmup do Basalt falhou: HTTP %s %s",
+                       resp.status_code, resp.text[:200])
+        return False
+    return True

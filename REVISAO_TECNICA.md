@@ -221,7 +221,7 @@ ollama run Qwen3.6:27b --keepalive 10m
 
 1. **Atribuição de falas é heurística.** Regex de verbos dicendi + LLM em lotes de 8 excertos de 800 caracteres, sem contexto do capítulo. É a maior fonte de erros de voz. Uma avaliação objetiva (amostra de 200 falas com ground truth, medir accuracy por personagem) devia preceder mais afinações.
 2. **`_verify_content_match` não verifica conteúdo.** Devolve praticamente sempre `True`; não há ASR a confirmar que o áudio diz o texto. Um verificador opcional (Whisper small) por amostragem detetaria alucinações do TTS.
-3. **`revise_analysis` reescreve atribuições com base em excertos isolados.** Pode “corrigir” falas corretas. A amostragem uniforme reduz o viés, mas seria melhor enviar 2–3 segmentos de contexto antes/depois.
+3. **`revise_analysis` reescrevia atribuições com base em excertos isolados (resolvido em 2026-12-28).** Passou a enviar o falante atual e 2 segmentos de contexto antes/depois, e uma fala já atribuída (`dialogue`) não passa a `narrator`. No ensaio com Basalt e Ollama deixou 51/51 falas certas ao sair da revisão. O final ficava em 47/49 por duas trocas de falante em `attribute_dialogue` (parser `reconcile_segments`; `fix_known_errors` não era culpado), corrigidas na secção 8: final 51/51 nos dois motores.
 4. **`_smart_segment_splitter` continua limitado.** O padrão de travessão exige início de segmento (as quebras de linha foram colapsadas antes); tags no meio continuam a depender de `fix_known_errors`.
 5. **Fase 1 (`discover_characters`) faz uma chamada por bloco de 12k**, sequencialmente. Para um livro de 400k são ~34 chamadas + consolidação; é o passo mais demorado. Cache por hash de bloco ajudaria a retomar análises interrompidas.
 
@@ -312,3 +312,33 @@ Correção associada: o warmup passou a usar **o mesmo `num_ctx` da análise**
 (`wait_for_model_async(..., num_ctx=...)`). Antes aquecia a 2048 e o primeiro
 bloco recarregava o modelo a 16384 — num 27B são ~2 minutos perdidos por
 execução. Medição após a correção: modelo pronto em 8,4 s com 17,5 GB, 100% GPU.
+
+
+---
+
+## 8. Atribuição: parser gramatical (`core/direct_speech.py`)
+
+Correções em `attribute_dialogue` → `reconcile_segments`:
+
+- Em `parse_paragraph`, um pedaço ímpar (posição de fala) só é `tag` se for
+  uma etiqueta curta e pura (`_is_pure_tag_in_speech_slot`). Frases com
+  discurso relatado (`A minha professora diz que...`) ou várias frases
+  (`A Marta contou-me. Disse que...`) deixam de ser retipadas para
+  `dialogue_tag`.
+- Em `assign_speakers`, quem já falou no parágrafo conta como participante
+  local (`single_local`/alternância).
+- Em `reconcile_segments`, as inferências fracas (`single_local`,
+  `alternation`, `alternation_recent`, `backward_alternation`) não substituem
+  uma atribuição existente nem atribuem falas que o modelo deixou em
+  `narrator` (a Fase 3 decide).
+- Em `fix_known_errors`, uma etiqueta isolada (`dialogue_tag`, mesmo com
+  travessão inicial como «— murmurou ele.», ou uma etiqueta como «disse
+  Inês.» tipada como `dialogue`) fica `dialogue_tag` com voz narrativa, e
+  `merge_split_segments` nunca funde uma fala com a etiqueta seguinte. O
+  clítico «-me» («contou-me») deixa de contar como marca de 1.ª pessoa em
+  `_looks_like_first_person_tag`.
+
+Ensaio (conto de 51 falas, `auto_revise=True`): Basalt **51/51** e Ollama
+**51/51** falas finais certas e exatas; `Não abria este envelope há mais de
+trinta anos` (Senhor Candeias) e `murmurou ele.` (tag, narrador) ficam em
+segmentos separados. Antes: 47/49 nos dois motores.

@@ -42,6 +42,55 @@ Face. O XTTS-v2 descarrega-se em **Definições → Motor TTS** (ou com
 `python tts/download_xtts.py`). O XTTS, o VoxCPM2 e o Kokoro precisam de
 ambientes próprios; ver `README_MOTORES_TTS.md`.
 
+## Motor de análise: Ollama ou Basalt
+
+A análise do livro, a revisão de falas, a atribuição contextual e a análise
+de sons usam um modelo local. Em **Definições → Motor de análise** escolhe-se
+**Ollama** (por omissão, `http://localhost:11434`) ou **Basalt**
+([github.com/dunkman/Basalt-Ampere](https://github.com/dunkman/Basalt-Ampere),
+servidor compatível com a API OpenAI em `http://127.0.0.1:8080`).
+
+Para o Basalt (por omissão em `F:\basalt-v0.11.0-ampere.2-windows-x64`):
+
+1. Instala o Basalt-Ampere e descarrega um modelo (p. ex.
+   `Muse-Glimmer-1.5-30B-NVFP4.basalt` ou `Qwen4-35B-A3B-NVFP4.basalt`; ver o
+   README do Basalt).
+2. Opcional: cria `basalt_config.json` nessa pasta, com o modelo e o alias
+   (para vários modelos, ou para fixar o contexto e a KV):
+
+   ```json
+   {
+     "version": 2,
+     "models": [{ "model": "models/Qwen4-35B-A3B-NVFP4.basalt", "alias": "qwen4",
+                  "kv": "int8", "max-context": 16384 }],
+     "server": { "port": 8080 }
+   }
+   ```
+
+   Sem `basalt_config.json` (ou com `basalt_config` vazio nas definições), a
+   app arranca o Basalt com o único `.basalt` da pasta `models/`
+   (`bin\basalt.exe serve models\NOME.basalt`); com vários modelos é preciso o
+   config.
+3. A app arranca o servidor se não estiver a correr (opção **Arrancar o
+   Basalt se não estiver a correr**, `basalt_auto_start`). Também o podes
+   arrancar à mão com `.\bin\basalt.exe serve --config basalt_config.json`.
+4. Nas Definições escolhe **Motor de análise → Basalt**, o endereço e o
+   modelo (a lista vem de `/v1/models`; vazio = o único `.basalt` instalado).
+   O modelo Ollama e os seus perfis ficam guardados.
+
+O adaptador `core/llm_backend.py` traduz os pedidos (`/api/generate`) para
+`/v1/chat/completions`, `format` para `response_format`, `think: false` para
+`reasoning_effort: "none"` e o descarregamento (`keep_alive: 0`) para
+`/v1/unload`. O contexto (`max-context`) é o do `basalt_config.json`; o
+`num_ctx` das definições não é enviado ao Basalt (o contexto é o do config
+ou o do próprio modelo). O cache incremental separa
+os modelos pelo nome (alias do Basalt ou tag do Ollama).
+
+Nota: alguns modelos do Basalt (p. ex. Muse Glimmer) pensam sempre um
+pouco antes de responder — o template deles não desliga o raciocínio, e
+`reasoning_effort: "none"` é só o mínimo. Dá margem ao número de tokens
+da resposta (`num_predict`); com um limite muito baixo o JSON fica vazio.
+
 ## Chaves de API (nunca no código)
 
 As chaves são opcionais e só servem para a auditoria de vozes com IA.

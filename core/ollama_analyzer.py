@@ -17,6 +17,7 @@ import requests
 from typing import Optional, List, Dict, Any, Tuple
 
 from config.settings import OLLAMA_MAX_NUM_CTX, DEFAULT_OLLAMA_MODEL
+from core.llm_backend import llm_post, list_models
 from core.voice_profile import (
     NEUTRAL as GENDER_UNKNOWN,
     described_gender,
@@ -331,12 +332,16 @@ def _voice_fallback_description(cid: str, cdata: Dict[str, Any]) -> str:
 # 1. GESTÃO DE MODELOS OLLAMA
 # ═══════════════════════════════════════════════════════════════════════════
 def get_ollama_models(base_url: str) -> List[str]:
+    """Modelos do motor ativo: /api/tags no Ollama, /v1/models no Basalt."""
     try:
-        r = requests.get(f"{base_url}/api/tags", timeout=10)
-        r.raise_for_status()
-        return [m["name"] for m in r.json().get("models", [])]
+        return list_models(base_url, timeout=10)
     except Exception as e:
-        logger.warning(f"Ollama indisponível: {e}")
+        from core import llm_backend
+        logger.warning(
+            f"Servidor de modelos indisponível ({llm_backend.backend_label()}): {e}"
+        )
+        if llm_backend.active_backend() == llm_backend.BASALT:
+            return [llm_backend.fallback_model()]
         return [DEFAULT_OLLAMA_MODEL]
 
 def warmup_ollama(ollama_url: str, model_name: str, timeout: int = 120):
@@ -346,7 +351,7 @@ def warmup_ollama(ollama_url: str, model_name: str, timeout: int = 120):
     num_predict=1 evita gerar tokens desnecessários durante o warmup.
     """
     try:
-        requests.post(ollama_url, json={
+        llm_post(ollama_url, json={
             "model": model_name,
             "prompt": "ok",
             "keep_alive": -1,          # inteiro, não string "-1s"
@@ -847,7 +852,7 @@ Responde APENAS com JSON válido:
         for attempt in range(max_retries + 1):
             try:
                 def _req(p=prompt):
-                    return requests.post(ollama_url, json={
+                    return llm_post(ollama_url, json={
                         "model": model_name,
                         "prompt": p,
                         "format": json_schema,
@@ -1182,7 +1187,7 @@ Se não houver duplicados, responde: {{"merges": []}}"""
 
     try:
         def _req():
-            return requests.post(ollama_url, json={
+            return llm_post(ollama_url, json={
                 "model": model_name,
                 "prompt": prompt,
                 "format": json_schema,
@@ -1531,7 +1536,7 @@ Emoções permitidas: neutral, calm, tense, joyful, sad, angry, fearful, whisper
     for attempt in range(max_retries + 1):
         try:
             def _make_request():
-                return requests.post(ollama_url, json={
+                return llm_post(ollama_url, json={
                     "model": model_name,
                     "prompt": prompt,
                     "format": json_schema,
@@ -1850,7 +1855,7 @@ JSON:"""
     for attempt in range(max_retries + 1):
         try:
             def _make_request():
-                return requests.post(ollama_url, json={
+                return llm_post(ollama_url, json={
                     "model": model_name,
                     "prompt": prompt,
                     "format": json_schema,

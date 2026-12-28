@@ -483,13 +483,13 @@ class QtAudiobookWindow(QMainWindow, AudiobookController):
         title = QLabel("Portugal Narrator Pro")
         title.setObjectName("appTitle")
         names.addWidget(title)
-        subtitle = QLabel("Ollama  •  Qwen3-TTS  •  Alexandria Logic")
+        subtitle = QLabel("Ollama / Basalt  •  Qwen3-TTS  •  Alexandria Logic")
         subtitle.setObjectName("appSubtitle")
         names.addWidget(subtitle)
         row.addLayout(names)
         row.addStretch(1)
 
-        row.addWidget(self._hint("Modelo Ollama"))
+        row.addWidget(self._hint("Modelo"))
         self.model_combo = QComboBox()
         self.model_combo.setMinimumWidth(250)
         self.model_combo.setMaximumWidth(330)
@@ -498,7 +498,7 @@ class QtAudiobookWindow(QMainWindow, AudiobookController):
 
         self.btn_refresh_models = QPushButton("↻")
         self.btn_refresh_models.setFixedWidth(38)
-        self.btn_refresh_models.setToolTip("Atualizar a lista de modelos do Ollama")
+        self.btn_refresh_models.setToolTip("Atualizar a lista de modelos do motor ativo (Ollama ou Basalt)")
         self.btn_refresh_models.clicked.connect(self.refresh_models)
         row.addWidget(self.btn_refresh_models)
 
@@ -919,8 +919,12 @@ class QtAudiobookWindow(QMainWindow, AudiobookController):
         self.btn_menu.setMenu(menu)
 
     def _open_settings(self):
+        from core import llm_backend
         from ui.qt_settings import open_settings
-        new_settings = open_settings(self, self.ui_get_model() or self.model_name)
+        model = None
+        if llm_backend.active_backend() != llm_backend.BASALT:
+            model = self.ui_get_model() or self.model_name
+        new_settings = open_settings(self, model)
         if new_settings is not None:
             self._apply_settings(new_settings)
 

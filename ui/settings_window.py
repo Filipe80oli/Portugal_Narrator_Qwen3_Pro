@@ -9,6 +9,8 @@ import customtkinter as ctk
 from config.settings import (
     PROJECT_ROOT, DEFAULT_OLLAMA_MODEL, PAUSE_DEFAULTS, VOICE_BANK_AUTO_INDEX,
     GEMINI_MODEL_DEFAULT, AI_KEY_SETTINGS, AUDITORIA_MOTOR_DEFAULT,
+    LLM_BACKEND_DEFAULT, BASALT_BASE_URL, BASALT_INSTALL_DIR,
+    BASALT_CONFIG_FILE, BASALT_MODEL_DEFAULT, BASALT_AUTO_START,
 )
 from core.subprocess_utils import no_window_kwargs
 from core.pauses import PAUSE_KEYS, PAUSE_LABELS
@@ -53,6 +55,16 @@ DEFAULT_SETTINGS = {
     "tts_loudness_enabled": True,
     "tts_loudness_target_lufs": -18.0,
     "ollama_model": DEFAULT_OLLAMA_MODEL,
+    # Motor de análise local: "ollama" (por omissão) ou "basalt" (servidor
+    # local compatível com a API OpenAI; ver core/llm_backend.py).
+    "llm_backend": LLM_BACKEND_DEFAULT,
+    "basalt_base_url": BASALT_BASE_URL,
+    # Vazio = automático: usa o único `.basalt` da pasta models/ do Basalt.
+    "basalt_model": "",
+    "basalt_install_dir": BASALT_INSTALL_DIR,
+    "basalt_config": BASALT_CONFIG_FILE,
+    "basalt_auto_start": BASALT_AUTO_START,
+    "basalt_api_key": "",
     "auto_revise": True,
     # ─── Auditoria da análise com a API Gemini (checklist de utilização) ────
     # Ligado, os botões «Auditar análise» e «Corrigir falas» usam o Gemini em
@@ -172,10 +184,13 @@ class SettingsWindow(ctk.CTkToplevel):
         ctk.CTkLabel(main_frame, text="Ajustes Fino da Análise",
                      font=("Roboto", 16, "bold")).pack(pady=(0, 15))
 
+        # ─── Motor de análise (Ollama ou Basalt) ────────────────
+        self._add_analysis_backend(main_frame)
+
         # ─── Modelo Ollama ──────────────────────────────────────
         self._add_model_selector(main_frame)
 
-        # ─── Motor TTS (a análise fica sempre no Ollama) ────────
+        # ─── Motor TTS (a análise usa o motor local escolhido) ────────
         self._add_engine_selector(main_frame)
 
         # ─── Bloco ──────────────────────────────────────────────
@@ -248,7 +263,7 @@ class SettingsWindow(ctk.CTkToplevel):
         ).pack(anchor="w", padx=5, pady=(0, 6))
 
         # ─── Opções avançadas ────────────────────────────────────
-        self._add_checkbox(main_frame, "Revisão automática de falas (Ollama)",
+        self._add_checkbox(main_frame, "Revisão automática de falas (modelo local)",
                            "auto_revise")
         self._add_checkbox(main_frame, "Modo de teste (apenas 3 capítulos ou 30k caracteres)",
                            "test_mode")   # <-- NOVO CHECKBOX
@@ -352,8 +367,9 @@ class SettingsWindow(ctk.CTkToplevel):
         combo.pack(anchor="w", padx=5, pady=5)
         ctk.CTkLabel(
             frame,
-            text=("A análise (personagens/emoção) é sempre do Ollama; "
-                  "o motor só lê o texto. Kokoro não tem voz PT-PT nativa; "
+            text=("A análise (personagens/emoção) usa o motor local escolhido "
+                  "(Ollama ou Basalt); o motor TTS só lê o texto. Kokoro não "
+                  "tem voz PT-PT nativa; "
                   "o XTTS e o VoxCPM2 clonam as âncoras/vozes do banco "
                   "(ver README_MOTORES_TTS.md)."),
             font=("Roboto", 10), wraplength=430, justify="left",
@@ -440,9 +456,53 @@ class SettingsWindow(ctk.CTkToplevel):
             self.xtts_status.configure(text=("Download incompleto. " + detail)[-260:])
         self._refresh_xtts_status()
 
+    def _add_analysis_backend(self, parent):
+        """Escolha do motor de análise: Ollama (por omissão) ou Basalt."""
+        from core import llm_backend as lb
+
+        frame = ctk.CTkFrame(parent)
+        frame.pack(fill="x", pady=8)
+        ctk.CTkLabel(frame, text="Motor de análise (LLM local):",
+                     font=("Roboto", 11)).pack(anchor="w")
+        self._backend_by_label = {"Ollama": "ollama", "Basalt": "basalt"}
+        self._label_by_backend = {v: k for k, v in self._backend_by_label.items()}
+        current = lb.normalize_backend(
+            self.settings.get("llm_backend", LLM_BACKEND_DEFAULT)
+        )
+        self.backend_var = ctk.StringVar(value=self._label_by_backend[current])
+        ctk.CTkComboBox(
+            frame, values=list(self._backend_by_label),
+            variable=self.backend_var, width=300, font=("Roboto", 11),
+        ).pack(anchor="w", padx=5, pady=5)
+        ctk.CTkLabel(
+            frame,
+            text=("O Ollama usa a API local (/api/generate); o Basalt "
+                  "(github.com/dunkman/Basalt-Ampere) usa a API OpenAI "
+                  "(/v1/chat/completions) do servidor instalado. O motor "
+                  "escolhido faz a análise, a revisão de falas, a "
+                  "atribuição contextual e a análise de sons. Modelo "
+                  "Basalt vazio = automático (o 1.º que o servidor "
+                  "listar)."),
+            font=("Roboto", 10), wraplength=430, justify="left",
+        ).pack(anchor="w", padx=5)
+        self._add_entry(frame, "Endereço do Basalt:", "basalt_base_url")
+        self._add_entry(frame, "Modelo Basalt (alias; vazio = automático):",
+                        "basalt_model")
+        self._add_entry(frame, "Pasta do Basalt (bin/basalt.exe):",
+                        "basalt_install_dir")
+        self._add_entry(frame, "Config do Basalt (relativo à pasta):",
+                        "basalt_config")
+        self._add_entry(frame, "Chave API do Basalt (opcional):",
+                        "basalt_api_key", show="*")
+        self._add_checkbox(frame, "Arrancar o Basalt se não estiver a correr",
+                           "basalt_auto_start")
+
     def _add_model_selector(self, parent):
-        from core.ollama_analyzer import get_ollama_models
-        models = get_ollama_models("http://localhost:11434")
+        from core import llm_backend as lb
+        try:
+            models = lb.list_ollama_models("http://localhost:11434")
+        except Exception:  # noqa: BLE001 — Ollama em baixo: fica o default
+            models = []
         if not models:
             models = [DEFAULT_OLLAMA_MODEL]
 
@@ -667,6 +727,16 @@ class SettingsWindow(ctk.CTkToplevel):
         self._remember_current_profile()
         if hasattr(self, 'model_var'):
             self.settings["ollama_model"] = self.model_var.get()
+        if hasattr(self, "backend_var"):
+            self.settings["llm_backend"] = self._backend_by_label.get(
+                self.backend_var.get(),
+                self.settings.get("llm_backend", LLM_BACKEND_DEFAULT),
+            )
+        for key in ("basalt_base_url", "basalt_model", "basalt_install_dir",
+                    "basalt_config", "basalt_api_key"):
+            var = getattr(self, f"_entry_var_{key}", None)
+            if var is not None:
+                self.settings[key] = var.get().strip()
         if hasattr(self, 'engine_var'):
             self.settings["tts_engine"] = self._engine_by_label.get(
                 self.engine_var.get(), self.settings.get("tts_engine", "qwen3")

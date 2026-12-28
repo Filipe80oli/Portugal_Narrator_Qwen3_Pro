@@ -35,6 +35,7 @@ from core.analysis_cache import (
     update_analysis_characters, update_analysis_segments, update_analysis_meta,
     update_analysis_f0_calibration,
 )
+from core import llm_backend
 from core.ollama_analyzer import (
     get_ollama_models,
     split_into_blocks, sanitize_segments, sanitize_segments_with_indices,
@@ -359,10 +360,14 @@ class AudiobookController:
         self._check_voice_bank_index()
 
     def _start_ollama_probe(self) -> None:
-        """Confirma o Ollama e atualiza os modelos fora da thread da GUI."""
+        """Confirma o motor ativo e atualiza os modelos fora da thread da GUI."""
         anterior = getattr(self, "_ollama_probe_thread", None)
         if anterior is not None and anterior.is_alive():
+            # Já há um probe a correr (p. ex. o do Ollama) e o motor pode
+            # ter mudado: repete-se com as definições novas quando acabar.
+            self._ollama_probe_again = True
             return
+        self._ollama_probe_again = False
         thread = threading.Thread(target=self._ollama_probe_worker,
                                   name="ollama-probe", daemon=True)
         self._ollama_probe_thread = thread
@@ -379,42 +384,113 @@ class AudiobookController:
         try:
             disponivel = ensure_ollama_server(self.ollama_base_url)
         except Exception as exc:                                 # noqa: BLE001
-            logger.warning("Verificação do Ollama falhou: %s", exc)
+            logger.warning("Verificação do servidor de análise falhou: %s", exc)
             disponivel = False
 
         if not disponivel:
-            self.ui_after(1000, lambda: self.ui_show_error(
-                "Erro Ollama",
-                "Não foi possível conectar ou arrancar o servidor Ollama.\n\n"
-                "Certifica-te que o Ollama está instalado e que o comando "
-                "'ollama' funciona no terminal."
+            label = llm_backend.backend_label()
+            if llm_backend.active_backend() == llm_backend.BASALT:
+                cfg = llm_backend.configuration()
+                detalhe = (
+                    f"Endereço: {cfg['basalt_base_url']}\n"
+                    "Confirma que o servidor Basalt está a correr "
+                    "(bin\\basalt.exe serve --config basalt_config.json, ou "
+                    "bin\\basalt.exe serve models\\NOME.basalt sem config) ou "
+                    "o endereço nas Definições (Ctrl+,)."
+                )
+            else:
+                detalhe = (
+                    "Certifica-te que o Ollama está instalado e que o comando "
+                    "'ollama' funciona no terminal."
+                )
+            self.ui_after(1000, lambda l=label, d=detalhe: self.ui_show_error(
+                f"Erro {l}",
+                f"Não foi possível conectar ou arrancar o servidor {l}.\n\n{d}",
             ))
-            return
+        else:
+            try:
+                self.refresh_models()
+                self._ensure_saved_model_available()
+            except Exception:                                    # noqa: BLE001
+                logger.exception("Atualização dos modelos falhou")
 
-        try:
-            self.refresh_models()
-            self._ensure_saved_model_available()
-        except Exception:                                        # noqa: BLE001
-            logger.exception("Atualização dos modelos Ollama falhou")
+        if getattr(self, "_ollama_probe_again", False):
+            # O motor mudou enquanto este probe corria: repetir já com o novo.
+            self._ollama_probe_again = False
+            self._ollama_probe_thread = None
+            self._start_ollama_probe()
 
     def _ensure_saved_model_available(self) -> None:
         """Troca para o primeiro modelo disponível se o guardado não existir.
 
         Corre depois do probe, já com `available_models` lido do servidor:
         no arranque o modelo guardado é usado sem confirmar a lista.
+        Com o Basalt, o id transitório do ficheiro (`NOME.basalt`) que
+        `/v1/models` mostra logo a seguir ao arranque é trocado aqui pelo id
+        estável do servidor, antes de escolher o modelo (o mesmo vale a um
+        `NOME.basalt` que tenha ficado guardado nas definições).
         """
-        saved = self.user_settings.get("ollama_model") or DEFAULT_OLLAMA_MODEL
+        saved = llm_backend.model_from_settings(self.user_settings)
         if not self.available_models:
             return
-        if saved in self.available_models:
+        if llm_backend.active_backend() == llm_backend.BASALT:
+            saved = self._settle_basalt_available_models(saved)
+        if saved and saved in self.available_models:
             if saved != self.model_name:
                 self.model_name = saved
-                self.ui_after(0, lambda: self.ui_set_model(saved))
+                self.ui_after(0, lambda m=saved: self.ui_set_model(m))
             return
         self.model_name = self.available_models[0]
-        self.log(f"⚠️ Modelo '{saved}' não disponível. A usar "
-                 f"'{self.model_name}'.")
-        self.ui_after(0, lambda: self.ui_set_model(self.model_name))
+        if saved:
+            # Com o Basalt automático (`basalt_model` vazio) não há aviso:
+            # fica o 1.º modelo que o servidor listou.
+            self.log(f"⚠️ Modelo '{saved}' não disponível. A usar "
+                     f"'{self.model_name}'.")
+        self.ui_after(0, lambda m=self.model_name: self.ui_set_model(m))
+
+    def _settle_basalt_available_models(self, saved: str = "") -> str:
+        """Troca o id transitório do Basalt (`NOME.basalt`) pelo id estável.
+
+        Logo depois de o servidor Basalt arrancar, `/v1/models` lista o nome
+        do ficheiro (`NOME.basalt`) durante ~2 s e só depois o id estável (o
+        nome do modelo ou o alias do config). O probe (e o botão de atualizar
+        modelos) chama isto antes de escolher o modelo: o seletor, o
+        `self.model_name` e o cache ficam logo com o id estável, sem esperar
+        pela análise.
+
+        Só se troca por um id confirmado pelo servidor. Devolve o modelo
+        guardado a usar: se era o id transitório, passa a ser o id estável que
+        o substituiu (para não dar o aviso de modelo em falta).
+        """
+        models = list(self.available_models)
+        transient = [m for m in models if llm_backend.is_transient_basalt_id(m)]
+        saved_transient = bool(saved) and llm_backend.is_transient_basalt_id(saved)
+        if not transient and not saved_transient:
+            return saved
+        preferred = saved or (models[0] if models else "")
+        confirmed = llm_backend.confirmed_basalt_model_id(
+            preferred, wait=llm_backend.BASALT_ID_WAIT,
+        )
+        if not confirmed:
+            return saved
+        new_models: list[str] = []
+        for m in models:
+            if llm_backend.is_transient_basalt_id(m):
+                m = confirmed
+            if m not in new_models:
+                new_models.append(m)
+        self.available_models = new_models
+        replaced = list(transient)
+        if saved_transient and saved not in replaced:
+            replaced.append(saved)
+        for old in replaced:
+            if old != confirmed:
+                self.log(f"🔁 Modelo Basalt: id '{old}' → '{confirmed}'.")
+        if new_models != models:
+            self.ui_after(0, lambda ms=list(new_models): self.ui_set_models(ms))
+        if saved_transient and saved != confirmed:
+            return confirmed
+        return saved
 
     def _check_voice_bank_index(self) -> None:
         """Mantém o índice do banco a par do catálogo, sem bloquear o arranque.
@@ -680,31 +756,45 @@ class AudiobookController:
         self.user_settings = new_settings
         self._init_tts_engine()
 
-        # ── ATUALIZAR MODELO ──────────────────────────────────────────────────────
-        saved_model = (new_settings.get("ollama_model")
-                       or DEFAULT_OLLAMA_MODEL)
+        # ── MOTOR DE ANÁLISE (Ollama ou Basalt) ─────────────────────────────
+        llm_backend.configure(new_settings)
 
-        if probe_ollama:
-            # Garantir que a lista de modelos está atualizada
+        # ── ATUALIZAR MODELO ──────────────────────────────────────────────────────
+        saved_model = llm_backend.model_from_settings(new_settings)
+        fallback_model = llm_backend.fallback_model(new_settings)
+        is_basalt = llm_backend.active_backend() == llm_backend.BASALT
+
+        if probe_ollama and is_basalt:
+            # O servidor Basalt pode não estar a correr (acabou de ser
+            # escolhido, p. ex.): não se bloqueia a GUI à espera do HTTP.
+            # O probe em segundo plano confirma/arranca o servidor, relê
+            # /v1/models e aplica o modelo guardado (ou o 1.º, se automático).
+            self.model_name = saved_model or fallback_model
+            self.available_models = [self.model_name]
+            self._start_ollama_probe()
+        elif probe_ollama:
+            # Garantir que a lista de modelos está atualizada (motor ativo)
             self.available_models = get_ollama_models(self.ollama_base_url)
             if not self.available_models:
-                self.available_models = [DEFAULT_OLLAMA_MODEL]
+                self.available_models = [fallback_model]
 
             # Verificar se o modelo guardado está disponível
-            if saved_model in self.available_models:
+            if saved_model and saved_model in self.available_models:
                 self.model_name = saved_model
             else:
-                self.log(f"⚠️ Modelo '{saved_model}' não disponível. A usar '{self.available_models[0]}'.")
+                if saved_model:
+                    self.log(f"⚠️ Modelo '{saved_model}' não disponível. A usar '{self.available_models[0]}'.")
                 self.model_name = self.available_models[0]
         else:
-            self.available_models = [saved_model]
-            self.model_name = saved_model
+            self.model_name = saved_model or fallback_model
+            self.available_models = [self.model_name]
 
         # Atualizar a combobox da UI (se já existir)
         self.ui_set_models(self.available_models)
         self.ui_set_model(self.model_name)
 
         self.log(f"✅ Definições aplicadas: modelo={self.model_name}, "
+                f"motor={llm_backend.backend_label()}, "
                 f"block_size={new_settings.get('max_block_size', 8000)}, "
                 f"batch_size={new_settings.get('ollama_batch_size', 1)}")
 
@@ -883,11 +973,16 @@ class AudiobookController:
         """Relê a lista de modelos (seguro a partir de qualquer thread)."""
         models = get_ollama_models(self.ollama_base_url)
         if not models:
-            models = [DEFAULT_OLLAMA_MODEL]
+            models = [llm_backend.fallback_model()]
         self.available_models = models
+        if llm_backend.active_backend() == llm_backend.BASALT:
+            # O id transitório do ficheiro (`NOME.basalt`) não entra no
+            # seletor: troca-se logo pelo id estável do servidor.
+            self._settle_basalt_available_models()
+        models = list(self.available_models)
         # A combobox pertence à GUI: no probe isto corre fora da thread certa.
         self.ui_after(0, lambda: self.ui_set_models(list(models)))
-        self.log(f"✅ Modelos Ollama atualizados: {len(models)}")
+        self.log(f"✅ Modelos {llm_backend.backend_label()} atualizados: {len(models)}")
 
     # ═══════════════════════════════════════════════════════════════════════════
     # CARREGAR ANÁLISE
@@ -2066,6 +2161,12 @@ class AudiobookController:
         return bool(isinstance(seg, dict)
                     and (seg.get("is_chapter_break") or seg.get("is_scene_break")))
 
+    @staticmethod
+    def _is_dialogue_tag(seg) -> bool:
+        """Etiqueta de diálogo ("murmurou ele."): fica na análise, não no áudio."""
+        return bool(isinstance(seg, dict)
+                    and str(seg.get("type") or "").strip().lower() == "dialogue_tag")
+
     def _detect_and_insert_chapter_pauses(self, segments: list) -> list:
         """
         Deteta cabeçalhos de capítulo e insere pausas explícitas.
@@ -2160,7 +2261,7 @@ class AudiobookController:
 
         # O modelo escolhido na janela manda: carregar o perfil DELE (bloco,
         # contexto, tokens, timeouts) antes de aplicar o que quer que seja.
-        self.model_name = self.ui_get_model() or DEFAULT_OLLAMA_MODEL
+        self.model_name = self.ui_get_model() or llm_backend.fallback_model()
 
         reset_cache_metrics()
         self._cache_metrics_book_hash = ""
@@ -2171,8 +2272,16 @@ class AudiobookController:
         ))
 
         # ── CARREGAR DEFINIÇÕES DO UTILIZADOR ────────────────────────────────
-        self.user_settings = load_settings(self.model_name)
-        self.log(f"⚙️ Definições carregadas para {self.model_name}: "
+        # No Basalt não há perfis por alias: usa-se o perfil do último modelo
+        # Ollama guardado. O alias Basalt não passa por `ollama_model` (é o
+        # modelo do outro motor).
+        if llm_backend.active_backend() == llm_backend.BASALT:
+            self.user_settings = load_settings()
+        else:
+            self.user_settings = load_settings(self.model_name)
+        llm_backend.configure(self.user_settings)
+        self.log(f"⚙️ Definições carregadas para {self.model_name} "
+                f"({llm_backend.backend_label()}): "
                 f"block_size={self.user_settings.get('max_block_size', 6000)}, "
                 f"batch_size={self.user_settings.get('ollama_batch_size', 3)}")
 
@@ -2185,7 +2294,7 @@ class AudiobookController:
         # ── WARMUP INTELIGENTE ──────────────────────────────────────────────
         from core.ollama_utils import wait_for_model_async
 
-        self.log("🔥 A verificar/carregar o modelo Ollama...")
+        self.log(f"🔥 A verificar/carregar o modelo {llm_backend.backend_label()}...")
         warmup_timeout = self.user_settings.get("ollama_warmup_timeout", 300)
 
         model_ready = await wait_for_model_async(
@@ -2203,6 +2312,17 @@ class AudiobookController:
             self.log("⚠️ Modelo não carregou a tempo – continuando mesmo assim (pode demorar mais)")
         else:
             self.log("✅ Modelo pronto para análise.")
+
+        # Basalt: rede de segurança. O probe já troca o id do ficheiro
+        # (`NOME.basalt`) pelo id estável em `_ensure_saved_model_available`;
+        # aqui volta a confirmar-se depois do warmup (o modelo pode ter sido
+        # recarregado). O cache é indexado pelo id do modelo.
+        if llm_backend.active_backend() == llm_backend.BASALT:
+            settled = llm_backend.settle_basalt_model_name(self.model_name)
+            if settled and settled != self.model_name:
+                self.log(f"🔁 Modelo Basalt: id '{self.model_name}' → '{settled}'.")
+                self.model_name = settled
+                self.ui_after(0, lambda m=settled: self.ui_set_model(m))
 
         # ── EXTRAIR TEXTO ──────────────────────────────────────────────────────
         self.log("📖 A extrair texto do livro...")
@@ -3662,7 +3782,7 @@ class AudiobookController:
                 logger.debug("Namespace do cache indisponível: %s", exc)
 
         for index, seg in enumerate(self.segments):
-            if not isinstance(seg, dict):
+            if not isinstance(seg, dict) or self._is_dialogue_tag(seg):
                 continue
             scale = segment_time_scale(seg, speed)
             scales[index] = scale
@@ -4564,10 +4684,25 @@ class AudiobookController:
             self.log(f"🎙️ Efeitos de voz detetados: {voice_fx} (aplicados à voz).")
 
         # Pausas explícitas: recalculadas aqui para apanhar alterações feitas
-        # nas definições depois de a análise ter sido carregada.
-        apply_pauses(self.segments, self.user_settings)
-        total_pause = sum(pause_seconds(s) for s in self.segments
-                          if isinstance(s, dict))
+        # nas definições depois de a análise ter sido carregada. As etiquetas
+        # dialogue_tag não são lidas: a pausa anterior passa a ser calculada
+        # contra o segmento audível seguinte (troca de falante/parágrafo).
+        apply_pauses(self.segments, self.user_settings,
+                     ignore_types=("dialogue_tag",))
+        # Etiquetas de diálogo ("murmurou ele.") ficam na análise como
+        # dialogue_tag, mas não são lidas: o TTS não lhes gera voz nem pausa.
+        tags_ignoradas = sum(
+            1 for seg in self.segments if self._is_dialogue_tag(seg)
+        )
+        if tags_ignoradas:
+            self.log(
+                f"🔇 {tags_ignoradas} etiqueta(s) dialogue_tag não são lidas "
+                "na geração de áudio."
+            )
+        total_pause = sum(
+            pause_seconds(s) for s in self.segments
+            if isinstance(s, dict) and not self._is_dialogue_tag(s)
+        )
         self.log(f"⏸️ Pausas: {total_pause:.1f}s no total.")
 
         cache_dir = self.tts.set_book_namespace(
@@ -4615,6 +4750,11 @@ class AudiobookController:
             if self._is_break(seg):
                 cached_indices.add(i)
                 continue
+            # Etiquetas de diálogo não são lidas: contam como resolvidas
+            # (não pedem voz nem preparação de personagem).
+            if self._is_dialogue_tag(seg):
+                cached_indices.add(i)
+                continue
             if self.tts.is_segment_cached(i, seg.get("text", ""),
                                           voice_keys.get(i, "")):
                 cached_indices.add(i)
@@ -4643,6 +4783,8 @@ class AudiobookController:
                         _append_audio_entry(
                             audio_seq, audio_entries, pause_wav, i, "pause"
                         )
+                    continue
+                if self._is_dialogue_tag(seg):
                     continue
                 if i not in cached_indices:
                     continue
@@ -4773,7 +4915,8 @@ class AudiobookController:
             max_chars = max(1, int(getattr(self.tts, "batch_max_chars", 4000) or 4000))
             grupos = {}
             for i, seg in enumerate(self.segments):
-                if not isinstance(seg, dict) or self._is_break(seg):
+                if (not isinstance(seg, dict) or self._is_break(seg)
+                        or self._is_dialogue_tag(seg)):
                     continue
                 if i in cached_indices:
                     continue
@@ -4925,6 +5068,9 @@ class AudiobookController:
                     _append_audio_entry(
                         audio_sequence, audio_entries, pause_wav, i, "pause"
                     )
+                continue
+
+            if self._is_dialogue_tag(seg):
                 continue
 
             if i in batch_generated:
@@ -5823,6 +5969,10 @@ class AudiobookApp(ctk.CTk, AudiobookController):
         self.title("Portugal Narrator Pro")
         self.geometry("1100x1200")
 
+        # Motor de análise guardado (Ollama/Basalt) antes de construir a
+        # UI: `build_ollama_section` já pede a lista ao motor ativo.
+        from ui.settings_window import load_settings
+        llm_backend.configure(load_settings())
         self._build_ui()
         self._create_menu()
         self.protocol("WM_DELETE_WINDOW", self._on_close_app)
@@ -5842,7 +5992,9 @@ class AudiobookApp(ctk.CTk, AudiobookController):
 
     def _open_settings(self):
         from ui.settings_window import SettingsWindow, load_settings
-        model = self.ui_get_model() or self.model_name
+        model = None
+        if llm_backend.active_backend() != llm_backend.BASALT:
+            model = self.ui_get_model() or self.model_name
         SettingsWindow(self, load_settings(model), self._apply_settings)
 
     def _build_ui(self):

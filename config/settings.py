@@ -237,6 +237,27 @@ OLLAMA_MAX_NUM_CTX = 16384
 OLLAMA_UNLOAD_AFTER_ANALYSIS = True
 OLLAMA_UNLOAD_URL_TEMPLATE   = "{base}/api/generate"
 
+
+# ─── Motor de análise local (LLM): Ollama ou Basalt ─────────────────────────
+# O Ollama usa /api/generate; o Basalt (github.com/dunkman/Basalt-Ampere) é um
+# servidor local compatível com a API OpenAI (/v1/chat/completions). A escolha
+# faz-se nas Definições (chave `llm_backend` em config/user_settings.json):
+# "ollama" (por omissão) ou "basalt". O adaptador (core/llm_backend.py)
+# traduz os pedidos para cada API; o resto da app não muda.
+LLM_BACKEND_DEFAULT = "ollama"
+LLM_BACKEND_LABELS = {"ollama": "Ollama", "basalt": "Basalt"}
+BASALT_BASE_URL = "http://127.0.0.1:8080"
+# Pasta onde o Basalt está instalado (bin/basalt.exe) e ficheiro de config do
+# servidor (relativo à pasta, ou caminho absoluto). Os modelos são os aliases
+# do config, listados em /v1/models.
+BASALT_INSTALL_DIR = r"F:\basalt-v0.11.0-ampere.2-windows-x64"
+BASALT_CONFIG_FILE = "basalt_config.json"
+# Alias usado quando o servidor não está acessível para listar os modelos; o
+# primeiro modelo do config do Basalt substitui-o quando há lista.
+BASALT_MODEL_DEFAULT = "qwen4"
+# Arrancar `bin\basalt.exe serve --config ...` quando o servidor não responde.
+BASALT_AUTO_START = True
+
 # ─── Âncoras ──────────────────────────────────────────────────────────────────
 ANCHOR_TIMEOUT        = 60     # era 90 — âncora de 10s não precisa de mais
 ANCHOR_MAX_NEW_TOKENS = 260    # era 800 — 10s × (1/0.042ms) ≈ 238 tokens
