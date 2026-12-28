@@ -26,6 +26,8 @@ analyses/
 *.sounds.partial.json.tmp
 # Anotação de sons gerada pela app (resíduo na raiz, ex.: "Livro.cinema.json")
 *.cinema.json
+# Relatório de qualidade dos segmentos gerado na exportação
+*.qualidade.json
 
 # Audiobooks finais e listas temporárias do ffmpeg
 *.m4b

@@ -72,6 +72,10 @@ from tts.engines import (
     create_engine, engine_label, engine_short, voice_state_rank,
 )
 from tts.exporter import create_m4b, safe_filename
+from tts.audio_validator import (
+    QUALITY_REJECTED, QUALITY_WARNING, build_quality_report,
+    write_quality_report,
+)
 from tts.loudness import (
     normalize_file, summarize_results, leveling_limits, noisy_results,
     loudness_enabled, target_lufs_from_settings,
@@ -155,6 +159,102 @@ def _append_audio_entry(seq: list, entries: list, path, segment_index: int,
             "segment_index": int(segment_index),
             "kind": kind,
         })
+
+
+def _segment_quality_info(engine, segment_index: int) -> dict:
+    """Lê o estado de qualidade do segmento no motor (sem falhar se não houver)."""
+    getter = getattr(engine, "segment_quality", None) if engine is not None else None
+    if not callable(getter):
+        return {}
+    try:
+        info = getter(segment_index)
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("Falha ao ler qualidade do segmento %s: %s", segment_index, exc)
+        return {}
+    return info if isinstance(info, dict) else {}
+
+
+def _quality_issues_for_export(engine, segments, characters, audio_entries,
+                               failed) -> tuple[list[dict], list[dict]]:
+    """Separa avisos (áudio utilizável) e rejeitados para o relatório final."""
+    segments = segments if isinstance(segments, list) else []
+    characters = characters if isinstance(characters, dict) else {}
+
+    def _describe(index: int) -> tuple[str, str, str]:
+        seg = (
+            segments[index]
+            if 0 <= index < len(segments) and isinstance(segments[index], dict)
+            else {}
+        )
+        cid = str(seg.get("character_id") or "narrator")
+        cdata = characters.get(cid)
+        name = str(cdata.get("name") or cid) if isinstance(cdata, dict) else cid
+        text = str(seg.get("text") or "").strip().replace("\n", " ")
+        if len(text) > 120:
+            text = text[:117] + "..."
+        return cid, name, text
+
+    def _reasons(info: dict) -> list[str]:
+        return [
+            str(reason).strip()
+            for reason in (info.get("reasons") or [])
+            if str(reason).strip()
+        ]
+
+    warnings: list[dict] = []
+    seen: set[int] = set()
+    for entry in audio_entries or []:
+        if not isinstance(entry, dict) or entry.get("kind") != "voice":
+            continue
+        try:
+            index = int(entry.get("segment_index", -1))
+        except (TypeError, ValueError):
+            continue
+        if index < 0 or index in seen:
+            continue
+        seen.add(index)
+        info = _segment_quality_info(engine, index)
+        if str(info.get("status") or "") != QUALITY_WARNING:
+            continue
+        reasons = _reasons(info) or ["aviso de qualidade"]
+        cid, name, text = _describe(index)
+        warnings.append({
+            "segment_index": index,
+            "segment_number": index + 1,
+            "character_id": cid,
+            "character": name,
+            "text": text,
+            "reasons": reasons,
+            "reason": "; ".join(reasons),
+        })
+
+    rejected: list[dict] = []
+    seen_failed: set[int] = set()
+    for raw_index in failed or []:
+        try:
+            index = int(raw_index)
+        except (TypeError, ValueError):
+            continue
+        if index in seen_failed:
+            continue
+        seen_failed.add(index)
+        info = _segment_quality_info(engine, index)
+        reasons = _reasons(info)
+        if str(info.get("status") or "") != QUALITY_REJECTED:
+            reasons = ["segmento não gerado ou rejeitado na validação"]
+        elif not reasons:
+            reasons = ["rejeitado na validação"]
+        cid, name, text = _describe(index)
+        rejected.append({
+            "segment_index": index,
+            "segment_number": index + 1,
+            "character_id": cid,
+            "character": name,
+            "text": text,
+            "reasons": reasons,
+            "reason": "; ".join(reasons),
+        })
+    return warnings, rejected
 
 
 def _truncate_at_sentence_boundary(text: str, max_chars: int) -> str:
@@ -5406,6 +5506,22 @@ class AudiobookController:
                 )
                 return
 
+        # Relatório de qualidade: a existência do WAV não prova que o áudio
+        # passou na validação. Avisos aceites na geração e segmentos rejeitados
+        # ficam num JSON ao lado do M4B e são mostrados no diálogo final.
+        quality_warnings, quality_rejected = _quality_issues_for_export(
+            getattr(self, "tts", None),
+            getattr(self, "segments", []),
+            getattr(self, "characters", {}),
+            audio_entries,
+            failed,
+        )
+        report_title = getattr(self, "_gen_title", "Audiobook")
+        quality_report_path = OUTPUT_DIR / (
+            f"{safe_filename(report_title)}.qualidade.json"
+        )
+        quality_report_name = ""
+
         # A atribuição escolhe vozes SEPARADAS no banco, mas o Qwen3-TTS não
         # segue o F0 da referência de forma previsível: no ensaio, a voz de
         # 149 Hz da Kaitlyn saiu a 181 Hz, quase igual à de 206 Hz da Casey.
@@ -5481,6 +5597,35 @@ class AudiobookController:
             chapter_titles=self._chapter_titles_for_export(),
         )
         if ok:
+            # O relatório corresponde ao M4B acabado de criar: grava-se com
+            # avisos/rejeitados ou remove-se um relatório antigo de uma
+            # exportação anterior que não tinha problemas.
+            if quality_warnings or quality_rejected:
+                report = build_quality_report(
+                    quality_warnings, quality_rejected, total
+                )
+                try:
+                    quality_report_name = Path(
+                        write_quality_report(report, quality_report_path)
+                    ).name
+                    self.log(
+                        f"⚠️ Qualidade: {len(quality_warnings)} segmento(s) com "
+                        f"aviso, {len(quality_rejected)} rejeitado(s). "
+                        f"Relatório: {quality_report_name}"
+                    )
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning("Relatório de qualidade não gravado: %s", exc)
+                    self.log(
+                        "⚠️ Não foi possível gravar o relatório de qualidade: "
+                        f"{exc}"
+                    )
+            else:
+                try:
+                    quality_report_path.unlink(missing_ok=True)
+                except OSError as exc:
+                    logger.debug(
+                        "Relatório de qualidade antigo não removido: %s", exc
+                    )
             if failed:
                 # Há falhas: o M4B está incompleto e a cache NUNCA é limpa.
                 # O utilizador tem de poder regenerar só os segmentos em falta.
@@ -5488,11 +5633,21 @@ class AudiobookController:
                     f"⚠️ M4B criado com {len(failed)} segmento(s) em falta; "
                     "temporários mantidos para poder regenerar."
                 )
+                qualidade_nota = ""
+                if quality_warnings:
+                    qualidade_nota = (
+                        f"\n\n⚠️ {len(quality_warnings)} segmento(s) com aviso "
+                        "de qualidade."
+                    )
+                if quality_report_name:
+                    qualidade_nota += (
+                        f"\nRelatório de qualidade: {quality_report_name}"
+                    )
                 message = (
                     f"Audiobook criado com {len(failed)} segmento(s) em falta:\n"
                     f"{title}.m4b\n\n"
                     "A cache foi mantida. Regenera os segmentos em falta e "
-                    "exporta de novo."
+                    f"exporta de novo.{qualidade_nota}"
                 )
                 self.ui_after(
                     0,
@@ -5522,11 +5677,31 @@ class AudiobookController:
                 suffix = ""
                 if parts and not cleanup.get("errors"):
                     suffix = "\n\n" + "\n".join(parts)
-                message = f"Audiobook criado:\n{title}.m4b{suffix}"
-                self.ui_after(
-                    0,
-                    lambda: self.ui_show_info("Sucesso", message),
+                qualidade_nota = ""
+                if quality_warnings:
+                    qualidade_nota = (
+                        f"\n\n⚠️ {len(quality_warnings)} segmento(s) com aviso "
+                        "de qualidade."
+                    )
+                    if quality_report_name:
+                        qualidade_nota += (
+                            f"\nRelatório: {quality_report_name}"
+                        )
+                message = (
+                    f"Audiobook criado:\n{title}.m4b{suffix}{qualidade_nota}"
                 )
+                if quality_warnings:
+                    self.ui_after(
+                        0,
+                        lambda: self.ui_show_warning(
+                            "Audiobook criado com avisos", message
+                        ),
+                    )
+                else:
+                    self.ui_after(
+                        0,
+                        lambda: self.ui_show_info("Sucesso", message),
+                    )
 
     def _cleanup_temp_after_export(self) -> dict:
         """Move as vozes persistentes e esvazia o temp_audio_chunks.

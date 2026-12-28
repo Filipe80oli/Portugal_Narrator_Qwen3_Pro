@@ -37,7 +37,10 @@ from core.pt_pt import PT_PT_TEXT_VERSION, to_pt_pt
 from core.voice_profile import character_uses_clone
 from core.subprocess_utils import no_window_kwargs
 from tts import pt_reference, voice_bank, voice_guard
-from tts.audio_validator import validate_audio
+from tts.audio_validator import (
+    QUALITY_REJECTED, QUALITY_VALIDATED, QUALITY_WARNING,
+    classify_failed_audio, quality_status_from_meta, validate_audio,
+)
 from tts.vram_manager import release_model, log_vram
 
 logger = logging.getLogger(__name__)
@@ -453,6 +456,12 @@ class TTSEngine:
             meta = json.loads(meta_path.read_text(encoding="utf-8"))
         except Exception:
             return False
+        # Um WAV rejeitado na validação nunca é cache válido, mesmo que tenha
+        # sobrevivido a uma falha entre a gravação do sidecar e o unlink.
+        if str(meta.get("quality_status") or "").lower() == QUALITY_REJECTED:
+            path.unlink(missing_ok=True)
+            meta_path.unlink(missing_ok=True)
+            return False
         return meta.get("fingerprint") == self._fingerprint(text, voice_key)
 
     def save_segment_metadata(self, seg_index: int, text: str, audio_path: str,
@@ -484,6 +493,53 @@ class TTSEngine:
             )
         except OSError as e:
             logger.debug(f"Falha ao gravar metadados do segmento: {e}")
+
+    def segment_quality(self, seg_index: int) -> dict:
+        """Estado de validação do segmento gravado no sidecar.
+
+        Devolve ``{"status": "validated"|"warning"|"rejected"|"unknown",
+        "reasons": [...]}``. Um WAV em cache não é automaticamente «validado»:
+        só o é quando o sidecar o diz; sidecars antigos com ``validation`` ou
+        ``voice_check`` ficam como aviso e os restantes como desconhecidos.
+        """
+        meta_path = self._meta_path(self.segment_cache_path(seg_index))
+        try:
+            meta = json.loads(meta_path.read_text(encoding="utf-8"))
+        except Exception:
+            return {"status": "unknown", "reasons": []}
+        status, reasons = quality_status_from_meta(meta)
+        return {"status": status or "unknown", "reasons": reasons}
+
+    def _finalize_failed_validation(self, out_path: str, text: str,
+                                    voice_key: str, quality,
+                                    mode: str, emotion: str,
+                                    pace: float) -> bool:
+        """Decide o destino de um WAV que falhou a validação.
+
+        Aviso: só uma falha ligeira de duração com o resto do áudio saudável.
+        Nesse caso o ficheiro fica em cache marcado como ``warning``. Nos
+        restantes casos (silêncio, ruído, clipping, ilegível, duração muito
+        curta) o WAV é apagado e o sidecar fica com ``rejected`` para o
+        relatório de exportação explicar a falha.
+        """
+        status, validation_reason = classify_failed_audio(out_path, quality)
+        meta = {"mode": mode, "emotion": emotion}
+        if status == QUALITY_WARNING and Path(out_path).exists():
+            self.log(
+                f"   ⚠️ Validação falhou ({validation_reason}), "
+                "mas o áudio é utilizável com aviso — aceite e marcado."
+            )
+            self._apply_pace(out_path, pace)
+            meta.update({"validation": validation_reason,
+                         "quality_status": QUALITY_WARNING})
+            self._write_cache_meta(out_path, text, voice_key, meta)
+            return True
+        self.log(f"   ❌ Áudio rejeitado na validação ({validation_reason}).")
+        meta.update({"validation": validation_reason,
+                     "quality_status": QUALITY_REJECTED})
+        self._write_cache_meta(out_path, text, voice_key, meta)
+        Path(out_path).unlink(missing_ok=True)
+        return False
 
     # ═══════════════════════════════════════════════════════════════════════════
     # Âncoras PT-PT
@@ -1530,11 +1586,13 @@ class TTSEngine:
                     self._apply_pace(out_path, pace)
                     self._write_cache_meta(out_path, text, voice_key,
                                            {"mode": "clone", "emotion": emotion,
-                                            "voice_check": nota})
+                                            "voice_check": nota,
+                                            "quality_status": QUALITY_WARNING})
                     return True
                 self._apply_pace(out_path, pace)
                 self._write_cache_meta(out_path, text, voice_key,
-                                       {"mode": "clone", "emotion": emotion})
+                                       {"mode": "clone", "emotion": emotion,
+                                        "quality_status": QUALITY_VALIDATED})
                 self.log(f"   ✅ Áudio validado: {q}")
                 return True
             else:
@@ -1542,17 +1600,12 @@ class TTSEngine:
                 if attempt < TTS_MAX_RETRIES:
                     Path(out_path).unlink(missing_ok=True)
 
-            # Última tentativa - aceitar se ficheiro existe
+            # Última tentativa: aviso só para falha ligeira de duração;
+            # silêncio, ruído, clipping ou ficheiro ilegível são rejeitados.
             if attempt == TTS_MAX_RETRIES:
-                if Path(out_path).exists() and Path(out_path).stat().st_size > 1024:
-                    self.log(f"   ⚠️ Validação falhou mas arquivo parece válido, aceitando...")
-                    self._apply_pace(out_path, pace)
-                    self._write_cache_meta(out_path, text, voice_key,
-                                           {"mode": "clone", "emotion": emotion,
-                                            "validation": q.reason})
-                    return True
-                Path(out_path).unlink(missing_ok=True)
-                return False
+                return self._finalize_failed_validation(
+                    out_path, text, voice_key, q, "clone", emotion, pace
+                )
 
         return False
 
@@ -1688,7 +1741,8 @@ class TTSEngine:
             )
             self._write_cache_meta(
                 out_path, texto, voice_key,
-                {"mode": "clone", "emotion": it.get("emotion", "neutral")},
+                {"mode": "clone", "emotion": it.get("emotion", "neutral"),
+                 "quality_status": QUALITY_VALIDATED},
             )
             resultados[i] = True
 
@@ -1754,8 +1808,11 @@ class TTSEngine:
                 q = validate_audio(out_path, text)
                 if q.ok:
                     self._apply_pace(out_path, pace)
-                    self._write_cache_meta(out_path, text, voice_key,
-                                           {"mode": "design", "emotion": emotion})
+                    self._write_cache_meta(
+                        out_path, text, voice_key,
+                        {"mode": "design", "emotion": emotion,
+                         "quality_status": QUALITY_VALIDATED},
+                    )
                     self.log(f"   ✅ Áudio validado: {q}")
                     return True
                 else:
@@ -1764,17 +1821,12 @@ class TTSEngine:
                     if attempt < TTS_MAX_RETRIES:
                         Path(out_path).unlink(missing_ok=True)
 
-                # Se for a última tentativa, aceitar se o ficheiro existir e tiver tamanho razoável
+                # Última tentativa: aviso só para falha ligeira de duração;
+                # silêncio, ruído, clipping ou ficheiro ilegível são rejeitados.
                 if attempt == TTS_MAX_RETRIES:
-                    if Path(out_path).exists() and Path(out_path).stat().st_size > 1024:
-                        self.log(f"   ⚠️ Validação falhou mas arquivo parece válido, aceitando...")
-                        self._apply_pace(out_path, pace)
-                        self._write_cache_meta(out_path, text, voice_key,
-                                               {"mode": "design", "emotion": emotion,
-                                                "validation": q.reason})
-                        return True
-                    Path(out_path).unlink(missing_ok=True)
-                    return False
+                    return self._finalize_failed_validation(
+                        out_path, text, voice_key, q, "design", emotion, pace
+                    )
 
             except Exception as e:
                 self.log(f"   ❌ Erro na tentativa {attempt}: {e}")
@@ -1884,7 +1936,8 @@ class TTSEngine:
             )
             self._write_cache_meta(
                 out_path, texto, voice_key,
-                {"mode": "design", "emotion": emotion},
+                {"mode": "design", "emotion": emotion,
+                 "quality_status": QUALITY_VALIDATED},
             )
             resultados[i] = True
 
