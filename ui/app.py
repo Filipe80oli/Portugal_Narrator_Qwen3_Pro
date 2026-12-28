@@ -391,13 +391,22 @@ class AudiobookController:
             label = llm_backend.backend_label()
             if llm_backend.active_backend() == llm_backend.BASALT:
                 cfg = llm_backend.configuration()
-                detalhe = (
-                    f"Endereço: {cfg['basalt_base_url']}\n"
-                    "Confirma que o servidor Basalt está a correr "
-                    "(bin\\basalt.exe serve --config basalt_config.json, ou "
-                    "bin\\basalt.exe serve models\\NOME.basalt sem config) ou "
-                    "o endereço nas Definições (Ctrl+,)."
-                )
+                if not str(cfg.get("basalt_install_dir") or "").strip():
+                    detalhe = (
+                        llm_backend.basalt_missing_install_message() + "\n"
+                        "Também podes iniciar o servidor à mão.\n"
+                        f"Endereço: {cfg['basalt_base_url']}\n"
+                        "Registo do arranque: logs\\basalt.log"
+                    )
+                else:
+                    detalhe = (
+                        f"Endereço: {cfg['basalt_base_url']}\n"
+                        "Confirma que o servidor Basalt está a correr "
+                        "(bin\\basalt.exe serve --config basalt_config.json, ou "
+                        "bin\\basalt.exe serve models\\NOME.basalt sem config) ou "
+                        "o endereço nas Definições (Ctrl+,).\n"
+                        "Registo do arranque: logs\\basalt.log"
+                    )
             else:
                 detalhe = (
                     "Certifica-te que o Ollama está instalado e que o comando "
@@ -411,6 +420,7 @@ class AudiobookController:
             try:
                 self.refresh_models()
                 self._ensure_saved_model_available()
+                self._warn_basalt_context()
             except Exception:                                    # noqa: BLE001
                 logger.exception("Atualização dos modelos falhou")
 
@@ -808,6 +818,19 @@ class AudiobookController:
     # ═══════════════════════════════════════════════════════════════════════════
     # UI - HELPERS partilhados
     # ═══════════════════════════════════════════════════════════════════════════
+    def _warn_basalt_context(self) -> None:
+        """Avisa se o `max-context` do Basalt for pequeno para os blocos."""
+        if llm_backend.active_backend() != llm_backend.BASALT:
+            return
+        settings = getattr(self, "user_settings", None) or {}
+        aviso = llm_backend.basalt_context_warning(
+            llm_backend.basalt_health(),
+            settings.get("max_block_size", 8000),
+        )
+        if aviso and aviso != getattr(self, "_basalt_context_warning", ""):
+            self._basalt_context_warning = aviso
+            self.log(aviso)
+
     def log(self, text: str):
         """Enfileira uma linha de log (seguro a partir de qualquer thread)."""
         self._ui_queue.put(("log", text))
@@ -2313,6 +2336,10 @@ class AudiobookController:
         else:
             self.log("✅ Modelo pronto para análise.")
 
+        # Basalt: o contexto é o `max-context` do servidor (o `num_ctx` não
+        # é enviado). Avisar cedo se for pequeno para os blocos configurados.
+        self._warn_basalt_context()
+
         # Basalt: rede de segurança. O probe já troca o id do ficheiro
         # (`NOME.basalt`) pelo id estável em `_ensure_saved_model_available`;
         # aqui volta a confirmar-se depois do warmup (o modelo pode ter sido
@@ -2489,14 +2516,24 @@ class AudiobookController:
                 self.set_progress(0.12 + frac * 0.18, msg)
 
             phase1_started = time.perf_counter()
-            all_characters = await oa.discover_characters(
-                self.ollama_url,
-                self.model_name,
-                self.raw_text,       # texto completo (já truncado se modo de teste)
-                max_retries=2,
-                user_settings=self.user_settings,
-                progress_callback=_phase1_progress
-            )
+            try:
+                all_characters = await oa.discover_characters(
+                    self.ollama_url,
+                    self.model_name,
+                    self.raw_text,       # texto completo (já truncado se modo de teste)
+                    max_retries=2,
+                    user_settings=self.user_settings,
+                    progress_callback=_phase1_progress
+                )
+            except llm_backend.LLMUnreachableError:
+                self._stop_event.set()
+                self.log(
+                    f"❌ Fase 1: sem ligação ao servidor "
+                    f"{llm_backend.backend_label()} — análise interrompida. "
+                    "Nada foi guardado em cache; volta a tentar quando o "
+                    "servidor estiver ligado."
+                )
+                return
             phase1_seconds = time.perf_counter() - phase1_started
             save_phase1(
                 book_hash, self.model_name, all_characters,
@@ -2519,6 +2556,7 @@ class AudiobookController:
         done_blocks = 0
         prev_tail = ""
         fallback_blocks = []
+        backend_lost = False
 
         for ci, (chapter, chapter_chunks) in enumerate(zip(chapters, chapter_blocks)):
             if self._stop_event.is_set():
@@ -2579,6 +2617,18 @@ class AudiobookController:
 
                 for (block_index, block, _), result in zip(batch_tasks, batch_results):
                     global_number = done_blocks + block_index + 1
+                    if isinstance(result, dict) and result.get("_unreachable"):
+                        backend_lost = True
+                        motivo = str(result.get("_error") or "sem ligação ao motor")
+                        self.log(
+                            f"❌ Bloco {global_number}: {motivo}. Servidor "
+                            f"{llm_backend.backend_label()} indisponível — "
+                            "análise interrompida. Os capítulos concluídos "
+                            "sem revisão ficam em cache; os restantes serão "
+                            "refeitos quando o servidor estiver ligado."
+                        )
+                        self._stop_event.set()
+                        break
                     if isinstance(result, Exception):
                         self.log(f"⚠️ Erro no bloco {global_number}: {result} — "
                                  "texto original em narração, marcado para revisão.")
@@ -2592,8 +2642,11 @@ class AudiobookController:
                         if (result.get("_failed") or not isinstance(raw_segs, list)
                                 or not raw_segs):
                             if result.get("_failed"):
-                                self.log(f"⛔ Bloco {global_number}: falhou na análise — "
-                                         "texto original em narração, marcado para revisão.")
+                                motivo = str(result.get("_error") or "").strip()
+                                detalhe = f" ({motivo})" if motivo else ""
+                                self.log(f"⛔ Bloco {global_number}: falhou na análise"
+                                         f"{detalhe} — texto original em narração, "
+                                         "marcado para revisão.")
                             else:
                                 self.log(f"⛔ Bloco {global_number}: sem segmentos — "
                                          "texto original em narração, marcado para revisão.")
@@ -2630,6 +2683,12 @@ class AudiobookController:
                         chapter_segments.extend(
                             _segmentos_revisao_bloco(block, global_number))
 
+                if backend_lost:
+                    break
+
+            if backend_lost:
+                break
+
             if stopped:
                 self.log(f"⛔ Capítulo {ci+1} interrompido — não foi guardado. "
                          "Os capítulos anteriores estão em cache.")
@@ -2661,6 +2720,9 @@ class AudiobookController:
             done_blocks += len(chapter_chunks)
             if chapter_chunks:
                 prev_tail = chapter_chunks[-1][-1200:]
+
+        if backend_lost:
+            return
 
         if self._stop_event.is_set():
             self.log("⛔ Análise interrompida pelo utilizador. Retoma mais tarde: "

@@ -37,6 +37,7 @@ from config.settings import (
     BASALT_BASE_URL,
     BASALT_CONFIG_FILE,
     BASALT_INSTALL_DIR,
+    BASALT_LOG_FILE,
     BASALT_MODEL_DEFAULT,
     DEFAULT_OLLAMA_MODEL,
     LLM_BACKEND_DEFAULT,
@@ -156,6 +157,25 @@ def fallback_model(settings: Optional[Dict[str, Any]] = None) -> str:
     return DEFAULT_OLLAMA_MODEL
 
 
+def basalt_missing_install_message() -> str:
+    """Mensagem única quando falta a pasta do Basalt nas Definições."""
+    return (
+        "Pasta do Basalt não definida. Escolhe nas Definições → Motor de "
+        "análise a pasta onde instalaste o Basalt (a que contém "
+        "bin/basalt.exe)."
+    )
+
+
+def basalt_install_dir_missing(settings: Optional[Dict[str, Any]]) -> bool:
+    """Verdadeiro se o Basalt está ativo, com auto-start, e sem pasta."""
+    source = settings if isinstance(settings, dict) else {}
+    return (
+        normalize_backend(source.get("llm_backend", LLM_BACKEND_DEFAULT)) == BASALT
+        and bool(source.get("basalt_auto_start", BASALT_AUTO_START))
+        and not str(source.get("basalt_install_dir") or "").strip()
+    )
+
+
 def load_user_settings() -> Dict[str, Any]:
     """Lê config/user_settings.json sem importar a GUI (para as ferramentas CLI)."""
     path = Path(__file__).resolve().parent.parent / "config" / "user_settings.json"
@@ -169,6 +189,10 @@ def load_user_settings() -> Dict[str, Any]:
 # ═══════════════════════════════════════════════════════════════════════════
 # RESPOSTA COM A FORMA DA DO OLLAMA
 # ═══════════════════════════════════════════════════════════════════════════
+class LLMUnreachableError(RuntimeError):
+    """O motor não respondeu (ligação recusada)."""
+
+
 class LLMResponse:
     """Mínimo de `requests.Response` que o projeto usa (status/json/raise)."""
 
@@ -564,7 +588,41 @@ def basalt_health(timeout: float = 3) -> Optional[Dict[str, Any]]:
     return data if isinstance(data, dict) else {}
 
 
+def basalt_context_warning(health: Optional[Dict[str, Any]],
+                           block_size: Any = 8000) -> str:
+    """Aviso se o `max_context` do Basalt for pequeno para os blocos.
+
+    O Basalt não recebe `num_ctx`: o contexto é o `max-context` do config
+    (ou o do modelo). Blocos grandes com um contexto pequeno podem acabar
+    em «revisão». Devolve "" quando não há aviso ou não há dados.
+    """
+    if not isinstance(health, dict):
+        return ""
+    try:
+        max_context = int(health.get("max_context") or 0)
+        chars = int(block_size or 0)
+    except (TypeError, ValueError):
+        return ""
+    if max_context <= 0 or chars <= 0:
+        return ""
+    prompt_tokens = 1200 + int(chars / 2.5)
+    response_tokens = max(1536, int(prompt_tokens * 1.3) + 512)
+    needed = prompt_tokens + response_tokens
+    if max_context >= needed:
+        return ""
+    return (
+        f"⚠️ Contexto do Basalt pequeno: max-context={max_context} tokens; "
+        f"blocos de {chars} caracteres podem precisar de ~{needed} tokens e "
+        "ficar em «revisão». Baixa o tamanho do bloco nas Definições ou "
+        "aumenta o max-context no basalt_config.json."
+    )
+
+
 def _basalt_alive(timeout: float = 2) -> bool:
+    """Verdadeiro só se /health responder 200 ou 503 (Basalt a arrancar).
+
+    Outro serviço na mesma porta (404, 500, etc.) não conta como Basalt.
+    """
     url = configuration()["basalt_base_url"].rstrip("/") + "/health"
     try:
         r = requests.get(url, timeout=timeout)
@@ -578,7 +636,7 @@ def _basalt_alive(timeout: float = 2) -> bool:
             return False
     except requests.exceptions.RequestException:
         return False
-    return 200 <= r.status_code < 600
+    return r.status_code in (200, 503)
 
 
 def ensure_basalt_server(timeout: int = 30, log_fn=None) -> bool:
@@ -591,7 +649,11 @@ def ensure_basalt_server(timeout: int = 30, log_fn=None) -> bool:
     if not cfg.get("basalt_auto_start", True):
         return False
 
-    install = Path(cfg.get("basalt_install_dir") or BASALT_INSTALL_DIR)
+    raw_install = str(cfg.get("basalt_install_dir") or "").strip()
+    if not raw_install:
+        log("❌ " + basalt_missing_install_message())
+        return False
+    install = Path(raw_install)
     exe_name = "basalt.exe" if os.name == "nt" else "basalt"
     exe = install / "bin" / exe_name
     conf = Path(cfg.get("basalt_config") or BASALT_CONFIG_FILE)
@@ -619,14 +681,31 @@ def ensure_basalt_server(timeout: int = 30, log_fn=None) -> bool:
     creation_flags = 0
     if os.name == "nt":
         creation_flags = subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP
+    log_path = Path(BASALT_LOG_FILE)
+    log_handle = None
+    stdout_target = subprocess.DEVNULL
+    stderr_target = subprocess.DEVNULL
     try:
-        subprocess.Popen(
-            args,
-            cwd=str(install),
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            creationflags=creation_flags,
-        )
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+        log_handle = open(log_path, "ab")
+        stdout_target = log_handle
+        stderr_target = subprocess.STDOUT
+    except OSError as exc:
+        logger.warning("Não foi possível abrir o registo do Basalt (%s): %s",
+                       log_path, exc)
+        log(f"⚠️ Não foi possível abrir o registo do Basalt ({log_path}): {exc}")
+    try:
+        try:
+            subprocess.Popen(
+                args,
+                cwd=str(install),
+                stdout=stdout_target,
+                stderr=stderr_target,
+                creationflags=creation_flags,
+            )
+        finally:
+            if log_handle is not None:
+                log_handle.close()
     except OSError as exc:
         log(f"❌ Não foi possível arrancar o Basalt: {exc}")
         return False
@@ -636,7 +715,8 @@ def ensure_basalt_server(timeout: int = 30, log_fn=None) -> bool:
         if _basalt_alive():
             logger.info("✅ Servidor Basalt arrancado pela app.")
             return True
-    log("❌ O servidor Basalt não respondeu. Verifica o config e o terminal.")
+    log(f"❌ O servidor Basalt não respondeu. Verifica o config e o registo "
+        f"em {log_path}.")
     return False
 
 

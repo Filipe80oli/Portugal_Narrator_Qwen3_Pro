@@ -4,6 +4,7 @@ import subprocess
 import sys
 import threading
 from pathlib import Path
+from tkinter import messagebox
 import customtkinter as ctk
 
 from config.settings import (
@@ -482,7 +483,8 @@ class SettingsWindow(ctk.CTkToplevel):
                   "escolhido faz a análise, a revisão de falas, a "
                   "atribuição contextual e a análise de sons. Modelo "
                   "Basalt vazio = automático (o 1.º que o servidor "
-                  "listar)."),
+                  "listar). Indica a pasta do Basalt (a que contém "
+                  "bin/basalt.exe): não há pasta por omissão."),
             font=("Roboto", 10), wraplength=430, justify="left",
         ).pack(anchor="w", padx=5)
         self._add_entry(frame, "Endereço do Basalt:", "basalt_base_url")
@@ -771,6 +773,14 @@ class SettingsWindow(ctk.CTkToplevel):
                 and any(str(self.settings.get(key) or "").strip() for key in AI_KEY_SETTINGS)
                 and not self.settings.get("usar_gemini_auditoria")):
             self.settings["usar_gemini_auditoria"] = True
+
+        from core import llm_backend as lb
+        if lb.basalt_install_dir_missing(self.settings):
+            messagebox.showwarning(
+                "Basalt sem pasta", lb.basalt_missing_install_message(),
+                parent=self,
+            )
+            return
 
         save_settings(self.settings)
         if self.callback:

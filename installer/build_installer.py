@@ -50,7 +50,7 @@ DIST = HERE / "dist"
 LOG_DIR = BUILD / "logs"
 
 APP_NAME = "Portugal Narrator Pro"
-APP_VERSION = "1.2.8"
+APP_VERSION = "1.2.9"
 APP_ID = "{{8F2C1B54-6E1D-4E2A-9C3B-7D5A1B0C9E44}"
 
 PY_VERSION = "3.12.10"

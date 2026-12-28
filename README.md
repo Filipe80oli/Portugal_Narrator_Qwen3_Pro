@@ -50,7 +50,8 @@ de sons usam um modelo local. Em **Definições → Motor de análise** escolhe-
 ([github.com/dunkman/Basalt-Ampere](https://github.com/dunkman/Basalt-Ampere),
 servidor compatível com a API OpenAI em `http://127.0.0.1:8080`).
 
-Para o Basalt (por omissão em `F:\basalt-v0.11.0-ampere.2-windows-x64`):
+Para o Basalt (define a pasta onde o instalaste nas **Definições →
+Motor de análise**; não há pasta por omissão):
 
 1. Instala o Basalt-Ampere e descarrega um modelo (p. ex.
    `Muse-Glimmer-1.5-30B-NVFP4.basalt` ou `Qwen4-35B-A3B-NVFP4.basalt`; ver o
@@ -74,17 +75,23 @@ Para o Basalt (por omissão em `F:\basalt-v0.11.0-ampere.2-windows-x64`):
 3. A app arranca o servidor se não estiver a correr (opção **Arrancar o
    Basalt se não estiver a correr**, `basalt_auto_start`). Também o podes
    arrancar à mão com `.\bin\basalt.exe serve --config basalt_config.json`.
-4. Nas Definições escolhe **Motor de análise → Basalt**, o endereço e o
-   modelo (a lista vem de `/v1/models`; vazio = o único `.basalt` instalado).
-   O modelo Ollama e os seus perfis ficam guardados.
+4. Nas Definições escolhe **Motor de análise → Basalt**, a pasta onde
+   instalaste o Basalt (a que contém `bin\basalt.exe`; é obrigatória para o
+   arranque automático), o endereço e o modelo (a lista vem de `/v1/models`;
+   vazio = o único `.basalt` instalado). Ao guardar com o arranque
+   automático ligado, a app pede a pasta se estiver vazia. O modelo Ollama e
+   os seus perfis ficam guardados.
 
 O adaptador `core/llm_backend.py` traduz os pedidos (`/api/generate`) para
 `/v1/chat/completions`, `format` para `response_format`, `think: false` para
 `reasoning_effort: "none"` e o descarregamento (`keep_alive: 0`) para
-`/v1/unload`. O contexto (`max-context`) é o do `basalt_config.json`; o
-`num_ctx` das definições não é enviado ao Basalt (o contexto é o do config
-ou o do próprio modelo). O cache incremental separa
-os modelos pelo nome (alias do Basalt ou tag do Ollama).
+`/v1/unload`. O arranque automático grava o `stdout` e o `stderr` do
+Basalt em `logs\basalt.log`. O contexto (`max-context`) é o do
+`basalt_config.json`; o `num_ctx` das definições não é enviado ao Basalt
+(o contexto é o do config ou o do próprio modelo). No arranque da análise,
+a app lê `max_context` em `/health` e avisa se for pequeno para o tamanho
+dos blocos (podes baixar o bloco ou aumentar o `max-context`). O cache
+incremental separa os modelos pelo nome (alias do Basalt ou tag do Ollama).
 
 Nota: alguns modelos do Basalt (p. ex. Muse Glimmer) pensam sempre um
 pouco antes de responder — o template deles não desliga o raciocínio, e

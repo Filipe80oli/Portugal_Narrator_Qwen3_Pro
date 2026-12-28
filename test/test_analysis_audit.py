@@ -323,7 +323,8 @@ class TestAuditButtonFlow(_TempDirs, unittest.TestCase):
             return True
 
         async def _failed_block(*_args, **_kwargs):
-            return {"segments": [], "_failed": True, "_had_retry": True}
+            return {"segments": [], "_failed": True, "_had_retry": True,
+                    "_error": "JSON inválido"}
 
         texto = (
             "Capítulo 1\n\nBom dia para todos.\n\n"
@@ -363,8 +364,113 @@ class TestAuditButtonFlow(_TempDirs, unittest.TestCase):
         self.assertIn("Boa noite para todos.", texto_revisao)
         logs = "\n".join(host.logs)
         self.assertIn("marcado", logs.lower())
+        self.assertIn("JSON inválido", logs)
         self.assertIn("NÃO fica em cache", logs)
         self.assertNotIn("A análise NÃO foi guardada", logs)
+
+    def test_motor_em_baixo_para_a_analise_sem_texto_de_revisao(self):
+        """Sem ligação ao motor: parar, não marcar todos os blocos."""
+        import asyncio
+        import threading
+
+        host = _AuditHost("")
+        host.file_path = str(self.root / "livro.txt")
+        host._full_text_hash = ""
+        host.ollama_url = "http://127.0.0.1:11434/api/generate"
+        host._stop_event = threading.Event()
+
+        async def _ready(*_args, **_kwargs):
+            return True
+
+        chamadas = []
+
+        async def _unreachable(*args, **kwargs):
+            chamadas.append(args)
+            return {"segments": [], "_failed": True, "_had_retry": True,
+                    "_unreachable": True, "_error": "sem ligação ao motor"}
+
+        texto = (
+            "Capítulo 1\n\nBom dia para todos.\n\n"
+            "Capítulo 2\n\nBoa noite para todos."
+        )
+        settings = {"test_mode": False, "max_block_size": 6000,
+                    "ollama_batch_size": 1, "auto_revise": False,
+                    "context_attribution": False}
+        with mock.patch("ui.settings_window.load_settings",
+                        return_value=settings), \
+                mock.patch("ui.app.extract_text", return_value=texto), \
+                mock.patch("core.ollama_utils.wait_for_model_async", _ready), \
+                mock.patch("ui.app.load_phase1",
+                           return_value={"narrator": {"name": "Narrador"}}), \
+                mock.patch("ui.app.load_chapter", return_value=None), \
+                mock.patch("ui.app.load_cache_history", return_value=[]), \
+                mock.patch("ui.app.analyze_block", _unreachable), \
+                mock.patch("ui.app.save_chapter") as save_chapter, \
+                mock.patch("ui.app.save_analysis") as save_analysis, \
+                mock.patch("ui.app.llm_backend.backend_label",
+                           return_value="Basalt"), \
+                mock.patch.object(host, "_prune_incremental_cache"), \
+                mock.patch.object(host, "_refresh_cache_metrics"), \
+                mock.patch.object(host, "_log_audit_summary"), \
+                mock.patch.object(host, "_display_characters"), \
+                mock.patch.object(host, "_display_sound_events"):
+            asyncio.run(host._analyze_book())
+
+        self.assertEqual(len(chamadas), 1)
+        save_chapter.assert_not_called()
+        save_analysis.assert_not_called()
+        logs = "\n".join(host.logs)
+        self.assertIn("sem ligação ao motor", logs)
+        self.assertIn("Basalt", logs)
+        self.assertIn("análise interrompida", logs)
+        self.assertNotIn("marcado para revisão", logs)
+        self.assertTrue(host._stop_event.is_set())
+
+    def test_fase1_sem_motor_nao_guarda_elenco_parcial_em_cache(self):
+        import asyncio
+        import threading
+        from core import llm_backend
+
+        host = _AuditHost("")
+        host.file_path = str(self.root / "livro.txt")
+        host._full_text_hash = ""
+        host.ollama_url = "http://127.0.0.1:11434/api/generate"
+        host._stop_event = threading.Event()
+
+        async def _ready(*_args, **_kwargs):
+            return True
+
+        async def _sem_motor(*_args, **_kwargs):
+            raise llm_backend.LLMUnreachableError("sem ligação ao motor")
+
+        settings = {"test_mode": False, "max_block_size": 6000,
+                    "ollama_batch_size": 1, "auto_revise": False,
+                    "context_attribution": False}
+        with mock.patch("ui.settings_window.load_settings",
+                        return_value=settings), \
+                mock.patch("ui.app.extract_text",
+                           return_value="Bom dia para todos."), \
+                mock.patch("core.ollama_utils.wait_for_model_async", _ready), \
+                mock.patch("ui.app.load_phase1", return_value=None), \
+                mock.patch("core.ollama_analyzer.discover_characters",
+                           _sem_motor), \
+                mock.patch("ui.app.load_chapter", return_value=None), \
+                mock.patch("ui.app.load_cache_history", return_value=[]), \
+                mock.patch("ui.app.save_phase1") as save_phase1, \
+                mock.patch("ui.app.save_analysis") as save_analysis, \
+                mock.patch("ui.app.llm_backend.backend_label",
+                           return_value="Basalt"), \
+                mock.patch.object(host, "_prune_incremental_cache"), \
+                mock.patch.object(host, "_refresh_cache_metrics"), \
+                mock.patch.object(host, "_log_audit_summary"):
+            asyncio.run(host._analyze_book())
+
+        self.assertTrue(host._stop_event.is_set())
+        save_phase1.assert_not_called()
+        save_analysis.assert_not_called()
+        logs = "\n".join(host.logs)
+        self.assertIn("Fase 1: sem ligação ao servidor Basalt", logs)
+        self.assertIn("análise interrompida", logs)
 
     def test_capitulo_com_bloco_bom_e_bloco_falhado_nao_fica_em_cache(self):
         """O bloco bom fica na análise; o capítulo não vai para a cache."""
@@ -1021,6 +1127,24 @@ class TestIssueList(_TempDirs, unittest.TestCase):
         plan = analysis_audit.correction_plan(issues)
         self.assertEqual(plan["firm"], {0: "ana"})
         self.assertEqual(plan["priority"], [])
+
+    def test_indicacao_com_dois_pontos_apresenta_a_fala_seguinte(self):
+        characters = {
+            "narrator": {"name": "Narrador"},
+            "ana": {"name": "Ana", "description": "voz feminina"},
+            "rui": {"name": "Rui", "description": "voz masculina"},
+        }
+        segments = [
+            {"type": "dialogue", "text": "— Não — disse o Rui. — Nunca.",
+             "character_id": "rui"},
+            {"type": "dialogue_tag", "text": "A Ana murmurou:",
+             "character_id": "narrator"},
+            {"type": "dialogue", "text": "«Não digas nada.»",
+             "character_id": "ana"},
+        ]
+        issues = analysis_audit.collect_issues(segments, characters)
+        self.assertNotIn("tag_speaker", {i["problem"] for i in issues})
+        self.assertEqual(analysis_audit.correction_plan(issues)["firm"], {})
 
 
 if __name__ == "__main__":

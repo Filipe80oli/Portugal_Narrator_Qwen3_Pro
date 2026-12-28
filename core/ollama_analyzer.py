@@ -17,7 +17,7 @@ import requests
 from typing import Optional, List, Dict, Any, Tuple
 
 from config.settings import OLLAMA_MAX_NUM_CTX, DEFAULT_OLLAMA_MODEL
-from core.llm_backend import llm_post, list_models
+from core.llm_backend import llm_post, list_models, LLMUnreachableError
 from core.voice_profile import (
     NEUTRAL as GENDER_UNKNOWN,
     described_gender,
@@ -965,6 +965,12 @@ Responde APENAS com JSON válido:
                 if attempt < max_retries:
                     continue
                 logger.warning(f"  Timeout na descoberta de personagens (bloco {i+1})")
+            except requests.exceptions.ConnectionError as e:
+                logger.warning(
+                    f"  Sem ligação ao motor na descoberta (bloco {i+1}): {e}"
+                )
+                # Sem motor não se guarda um elenco parcial em cache.
+                raise LLMUnreachableError("sem ligação ao motor") from e
             except Exception as e:
                 logger.warning(f"  Erro na descoberta (bloco {i+1}): {e}")
                 if attempt < max_retries:
@@ -1412,15 +1418,26 @@ async def analyze_block(
         )
         half_segments = []
         half_failed = False
+        half_error = ""
+        half_unreachable = False
         for half in (left_result, right_result):
             if isinstance(half, dict):
                 half_segments.extend(half.get("segments", []) or [])
                 if half.get("_failed"):
                     half_failed = True
+                if half.get("_error") and not half_error:
+                    half_error = str(half["_error"])
+                if half.get("_unreachable"):
+                    half_unreachable = True
             else:
                 half_failed = True
-        return {"segments": half_segments, "_had_retry": True,
-                "_failed": half_failed}
+        out = {"segments": half_segments, "_had_retry": True,
+               "_failed": half_failed}
+        if half_error:
+            out["_error"] = half_error
+        if half_unreachable:
+            out["_unreachable"] = True
+        return out
 
     # ═══════════════════════════════════════════════════════════════════════════
     # NOVO PROMPT — Segmentação fina ao nível do discurso
@@ -1620,7 +1637,8 @@ Emoções permitidas: neutral, calm, tense, joyful, sad, angry, fearful, whisper
                     if split is not None:
                         return split
                     return {"segments": best_segments or [],
-                            "_had_retry": True, "_failed": True}
+                            "_had_retry": True, "_failed": True,
+                            "_error": "resposta sem 'segments' válido"}
 
                 normalized_segments = []
                 for seg in result["segments"]:
@@ -1695,7 +1713,8 @@ Emoções permitidas: neutral, calm, tense, joyful, sad, angry, fearful, whisper
                     if split is not None:
                         return split
                     return {"segments": best_segments or [],
-                            "_had_retry": True, "_failed": True}
+                            "_had_retry": True, "_failed": True,
+                            "_error": "resposta sem segmentos válidos"}
 
                 # Texto perdido não pode passar em silêncio: se os segmentos
                 # não cobrem o bloco, repetir; na última tentativa devolver a
@@ -1724,6 +1743,9 @@ Emoções permitidas: neutral, calm, tense, joyful, sad, angry, fearful, whisper
                     result["segments"] = best_segments
                     result["_had_retry"] = True
                     result["_failed"] = True
+                    result["_error"] = (
+                        f"cobertura insuficiente ({coverage * 100:.0f}%)"
+                    )
                     return result
 
                 result["segments"] = normalized_segments
@@ -1749,9 +1771,12 @@ Emoções permitidas: neutral, calm, tense, joyful, sad, angry, fearful, whisper
                 if split is not None:
                     return split
                 return {"segments": best_segments or [],
-                        "_had_retry": True, "_failed": True}
+                        "_had_retry": True, "_failed": True,
+                        "_error": "JSON inválido"}
 
         except requests.exceptions.Timeout:
+            # Inclui ConnectTimeout (que também herda de ConnectionError):
+            # um atraso de ligação é transitório e deve ser repetido.
             had_retry = True
             if attempt < max_retries:
                 logger.warning(f"Timeout ({text_length} chars), tentativa {attempt + 1}/{max_retries + 1}")
@@ -1774,17 +1799,37 @@ Emoções permitidas: neutral, calm, tense, joyful, sad, angry, fearful, whisper
             if split is not None:
                 return split
             return {"segments": best_segments or [],
-                    "_had_retry": True, "_failed": True}
+                    "_had_retry": True, "_failed": True,
+                    "_error": "timeout do motor"}
+
+        except requests.exceptions.ConnectionError as e:
+            logger.warning(
+                f"Sem ligação ao motor ({text_length} chars): {e}"
+            )
+            # Sem motor não adianta repetir nem dividir: o app deve parar a
+            # análise em vez de marcar todos os blocos para revisão.
+            return {"segments": best_segments or [], "_had_retry": True,
+                    "_failed": True, "_unreachable": True,
+                    "_error": "sem ligação ao motor"}
 
         except Exception as e:
             logger.warning(f"Erro Ollama: {e}")
             had_retry = True
             if attempt < max_retries:
                 continue
+            status_code = getattr(
+                getattr(e, "response", None), "status_code", None
+            )
+            if status_code in (502, 503, 504):
+                return {"segments": best_segments or [], "_had_retry": True,
+                        "_failed": True, "_unreachable": True,
+                        "_error": f"servidor indisponível (HTTP {status_code})"}
             return {"segments": best_segments or [],
-                    "_had_retry": True, "_failed": True}
+                    "_had_retry": True, "_failed": True,
+                    "_error": f"erro do motor: {str(e)[:160]}"}
 
-    return {"segments": best_segments or [], "_had_retry": True, "_failed": True}
+    return {"segments": best_segments or [], "_had_retry": True,
+            "_failed": True, "_error": "falha desconhecida"}
 
 
 # ═══════════════════════════════════════════════════════════════════════════

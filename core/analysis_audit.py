@@ -301,6 +301,8 @@ def _tag_speaker_records(segments: list[dict], characters: dict,
         if str(tag.get("type") or "").lower() != "dialogue_tag":
             continue
         tag_text = str(tag.get("text") or "")
+        if tag_text.rstrip().endswith(":"):
+            continue  # apresenta a fala seguinte, não a anterior
         name = tag_name(tag_text, characters)
         cid = index.resolve(name) if name else None
         if not cid or cid == "narrator":

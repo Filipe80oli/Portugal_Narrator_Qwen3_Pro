@@ -80,7 +80,7 @@
 # substituída por outra voz utilizável com transcrição (e o script avisa).
 #
 # Escreve:
-#   tools/icl_banco_resultado.json   (último resultado + histórico; fica no git)
+#   tools/icl_banco_resultado.json   (último resultado + histórico; local, fora do git)
 #   O modo --so-referencia não escreve ficheiros nem altera o banco.
 #
 # Código de saída: 0 se o modo ICL (individual e lote) passou em todos os

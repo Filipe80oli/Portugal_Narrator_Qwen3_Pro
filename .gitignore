@@ -50,6 +50,10 @@ models/
 # (e2e_eval/ e evaluation/ ficam excluídos na secção de comparações/avaliação)
 
 # --- Segredos / configuração local ---
+# Resultado local da verificação ICL (contém excertos e caminhos locais).
+tools/icl_banco_resultado.json
+# Registo do servidor Basalt arrancado pela app.
+logs/
 # config/user_settings.json contém chaves de API e preferências locais.
 # NUNCA versionar: fica sempre fora do Git.
 config/user_settings.json

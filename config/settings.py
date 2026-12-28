@@ -248,9 +248,12 @@ LLM_BACKEND_DEFAULT = "ollama"
 LLM_BACKEND_LABELS = {"ollama": "Ollama", "basalt": "Basalt"}
 BASALT_BASE_URL = "http://127.0.0.1:8080"
 # Pasta onde o Basalt está instalado (bin/basalt.exe) e ficheiro de config do
-# servidor (relativo à pasta, ou caminho absoluto). Os modelos são os aliases
-# do config, listados em /v1/models.
-BASALT_INSTALL_DIR = r"F:\basalt-v0.11.0-ampere.2-windows-x64"
+# servidor (relativo à pasta, ou caminho absoluto). Sem pasta por omissão:
+# o utilizador escolhe-a nas Definições. Os modelos são os aliases do config,
+# listados em /v1/models.
+BASALT_INSTALL_DIR = ""
+# O arranque automático escreve o stdout/stderr do Basalt neste ficheiro.
+BASALT_LOG_FILE = PROJECT_ROOT / "logs" / "basalt.log"
 BASALT_CONFIG_FILE = "basalt_config.json"
 # Alias usado quando o servidor não está acessível para listar os modelos; o
 # primeiro modelo do config do Basalt substitui-o quando há lista.

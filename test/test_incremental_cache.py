@@ -1084,6 +1084,8 @@ class TestResumeAnalysis(unittest.TestCase):
         app.ui_get_model = lambda: "Muse-Glimmer-1.5-30B-NVFP4.basalt"
         try:
             with mock.patch.object(lb, "active_backend", return_value=lb.BASALT), \
+                    mock.patch.object(lb, "basalt_health",
+                                      return_value={"max_context": 16384}), \
                     mock.patch.object(lb, "settle_basalt_model_name",
                                       return_value="Muse Glimmer 1.5 30B NVFP4") as settle:
                 self._run(app)

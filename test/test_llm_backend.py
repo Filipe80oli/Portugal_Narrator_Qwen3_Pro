@@ -43,10 +43,7 @@ class TestEscolhaDoMotor(unittest.TestCase):
 
     def test_por_omissao_e_ollama(self):
         self.assertEqual(lb.active_backend(), "ollama")
-        self.assertEqual(
-            lb.configuration()["basalt_install_dir"],
-            r"F:\basalt-v0.11.0-ampere.2-windows-x64",
-        )
+        self.assertEqual(lb.configuration()["basalt_install_dir"], "")
         self.assertEqual(lb.backend_label(), "Ollama")
         self.assertEqual(lb.model_from_settings({}), "gemma4:26b")
         self.assertEqual(lb.fallback_model(), "gemma4:26b")
@@ -521,6 +518,21 @@ class TestModelosESaude(unittest.TestCase):
         with mock.patch.object(lb.requests, "get", side_effect=requests.ConnectionError("x")):
             self.assertIsNone(lb.basalt_health())
 
+    def test_aviso_contexto_basalt_pequeno(self):
+        aviso = lb.basalt_context_warning({"max_context": 8192}, 8000)
+        self.assertIn("8192", aviso)
+        self.assertIn("revisão", aviso)
+        self.assertEqual(
+            lb.basalt_context_warning({"max_context": 16384}, 8000), ""
+        )
+        self.assertEqual(
+            lb.basalt_context_warning({"max_context": 8192}, 4000), ""
+        )
+        self.assertEqual(
+            lb.basalt_context_warning({"max_context": 0}, 8000), ""
+        )
+        self.assertEqual(lb.basalt_context_warning(None, 8000), "")
+
 
 class TestArranqueBasalt(unittest.TestCase):
     def setUp(self):
@@ -532,6 +544,11 @@ class TestArranqueBasalt(unittest.TestCase):
         self.exe = self.install / "bin" / ("basalt.exe" if os.name == "nt" else "basalt")
         self.exe.write_text("x", encoding="utf-8")
         (self.install / "basalt_config.json").write_text("{}", encoding="utf-8")
+        log_patch = mock.patch.object(
+            lb, "BASALT_LOG_FILE", self.install / "logs" / "basalt.log"
+        )
+        log_patch.start()
+        self.addCleanup(log_patch.stop)
 
     def tearDown(self):
         lb.reset_configuration()
@@ -540,6 +557,75 @@ class TestArranqueBasalt(unittest.TestCase):
         lb.configure({"llm_backend": "basalt", "basalt_install_dir": str(self.install)})
         with mock.patch.object(lb.requests, "get", return_value=_Resp(200, {"status": "ok"})):
             self.assertTrue(lb.ensure_basalt_server())
+
+    def test_503_a_arrancar_conta_como_vivo(self):
+        lb.configure({"llm_backend": "basalt",
+                      "basalt_install_dir": str(self.install)})
+        with mock.patch.object(lb.requests, "get",
+                               return_value=_Resp(503,
+                                                  {"status": "starting"})), \
+             mock.patch.object(lb.subprocess, "Popen") as popen:
+            self.assertTrue(lb.ensure_basalt_server())
+        popen.assert_not_called()
+
+    def test_falha_ao_abrir_log_nao_impede_arranque(self):
+        lb.configure({"llm_backend": "basalt",
+                      "basalt_install_dir": str(self.install)})
+        respostas = [requests.ConnectionError("em baixo"),
+                     _Resp(200, {"status": "ok"})]
+
+        def fake_get(*_a, **_k):
+            r = respostas.pop(0)
+            if isinstance(r, Exception):
+                raise r
+            return r
+
+        mensagens = []
+        with mock.patch.object(lb.requests, "get", side_effect=fake_get), \
+             mock.patch("builtins.open",
+                        side_effect=OSError("sem permissão")), \
+             mock.patch.object(lb.subprocess, "Popen") as popen, \
+             mock.patch.object(lb.time, "sleep"):
+            self.assertTrue(lb.ensure_basalt_server(
+                timeout=1, log_fn=mensagens.append
+            ))
+        popen.assert_called_once()
+        self.assertEqual(popen.call_args.kwargs["stdout"], lb.subprocess.DEVNULL)
+        self.assertTrue(any("registo do Basalt" in m for m in mensagens))
+
+    def test_servidor_vivo_so_aceita_200_ou_503(self):
+        lb.configure({"llm_backend": "basalt"})
+        for code, esperado in (
+            (200, True), (503, True), (204, False),
+            (404, False), (500, False), (599, False),
+        ):
+            with self.subTest(code=code), mock.patch.object(
+                lb.requests, "get", return_value=_Resp(code, {}),
+            ):
+                self.assertEqual(lb._basalt_alive(), esperado)
+
+    def test_sem_pasta_pede_nas_definicoes(self):
+        lb.configure({"llm_backend": "basalt", "basalt_install_dir": ""})
+        mensagens = []
+        with mock.patch.object(lb.requests, "get",
+                               side_effect=requests.ConnectionError("x")), \
+             mock.patch.object(lb.subprocess, "Popen") as popen:
+            self.assertFalse(lb.ensure_basalt_server(log_fn=mensagens.append))
+        popen.assert_not_called()
+        self.assertTrue(any(
+            "Pasta do Basalt" in m and "Definições" in m for m in mensagens
+        ))
+
+    def test_resposta_404_nao_conta_como_basalt_e_tenta_arrancar(self):
+        lb.configure({"llm_backend": "basalt",
+                      "basalt_install_dir": str(self.install)})
+        with mock.patch.object(lb.requests, "get", return_value=_Resp(404, {})), \
+             mock.patch.object(lb.subprocess, "Popen") as popen, \
+             mock.patch.object(lb.time, "sleep"):
+            self.assertFalse(lb.ensure_basalt_server(
+                timeout=1, log_fn=lambda _m: None
+            ))
+        popen.assert_called_once()
 
     def test_arranca_exe_serve_com_config(self):
         lb.configure({"llm_backend": "basalt", "basalt_install_dir": str(self.install)})
@@ -561,6 +647,10 @@ class TestArranqueBasalt(unittest.TestCase):
             str(self.install / "basalt_config.json"),
         ])
         self.assertEqual(popen.call_args.kwargs["cwd"], str(self.install))
+        log_file = self.install / "logs" / "basalt.log"
+        self.assertTrue(log_file.exists())
+        self.assertEqual(Path(popen.call_args.kwargs["stdout"].name), log_file)
+        self.assertEqual(popen.call_args.kwargs["stderr"], lb.subprocess.STDOUT)
 
     def test_sem_exe_nao_arranca(self):
         lb.configure({
@@ -749,10 +839,94 @@ class TestDefinicoesBasalt(unittest.TestCase):
             self.assertIn(key, sw.DEFAULT_SETTINGS)
         self.assertEqual(sw.DEFAULT_SETTINGS["llm_backend"], "ollama")
         self.assertEqual(sw.DEFAULT_SETTINGS["basalt_model"], "")
-        self.assertEqual(
-            sw.DEFAULT_SETTINGS["basalt_install_dir"],
-            r"F:\basalt-v0.11.0-ampere.2-windows-x64",
-        )
+        self.assertEqual(sw.DEFAULT_SETTINGS["basalt_install_dir"], "")
+
+    def test_pasta_obrigatoria_com_basalt_e_auto_start(self):
+        self.assertTrue(lb.basalt_install_dir_missing({
+            "llm_backend": "basalt", "basalt_auto_start": True,
+            "basalt_install_dir": "",
+        }))
+        self.assertFalse(lb.basalt_install_dir_missing({
+            "llm_backend": "basalt", "basalt_auto_start": False,
+            "basalt_install_dir": "",
+        }))
+        self.assertFalse(lb.basalt_install_dir_missing({
+            "llm_backend": "basalt", "basalt_auto_start": True,
+            "basalt_install_dir": r"F:\Basalt",
+        }))
+        self.assertFalse(lb.basalt_install_dir_missing({
+            "llm_backend": "ollama", "basalt_auto_start": True,
+            "basalt_install_dir": "",
+        }))
+
+    def test_tk_nao_guarda_basalt_sem_pasta_com_auto_start(self):
+        from ui import settings_window as sw
+
+        saved = {}
+        original = sw.save_settings
+        sw.save_settings = lambda s: saved.update(s)
+        try:
+            win = sw.SettingsWindow.__new__(sw.SettingsWindow)
+            win.settings = dict(sw.DEFAULT_SETTINGS)
+            win.settings.update({
+                "llm_backend": "basalt", "basalt_auto_start": True,
+                "basalt_install_dir": "",
+            })
+            win.callback = None
+            win._on_close = lambda: None
+            with mock.patch.object(sw.messagebox, "showwarning") as warn:
+                win._save()
+        finally:
+            sw.save_settings = original
+        self.assertEqual(saved, {})
+        warn.assert_called_once()
+        self.assertIn("Pasta do Basalt", warn.call_args.args[1])
+
+    def test_qt_nao_guarda_basalt_sem_pasta_com_auto_start(self):
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        try:
+            from PyQt6.QtWidgets import QApplication
+        except Exception as exc:  # pragma: no cover - sem PyQt no ambiente
+            self.skipTest(f"PyQt6 indisponível: {exc}")
+        from ui import qt_settings as qs
+        from ui.settings_window import DEFAULT_SETTINGS
+
+        app = QApplication.instance() or QApplication([])
+        self.assertIsNotNone(app)
+
+        class FakeCheck:
+            def __init__(self, value):
+                self.value = value
+
+            def isChecked(self):
+                return self.value
+
+        class FakeText:
+            def __init__(self, value):
+                self.value = value
+
+            def text(self):
+                return self.value
+
+            def currentText(self):
+                return self.value
+
+        dialog = qs.QtSettingsDialog.__new__(qs.QtSettingsDialog)
+        dialog.settings = dict(DEFAULT_SETTINGS)
+        dialog._sliders = {}
+        dialog._pause_sliders = {}
+        dialog._checks = {"basalt_auto_start": FakeCheck(True)}
+        dialog._entries = {"basalt_install_dir": FakeText("")}
+        dialog.backend_combo = FakeText("Basalt")
+        dialog._backend_by_label = {"Ollama": "ollama", "Basalt": "basalt"}
+        saved = {}
+        with mock.patch.object(qs.QMessageBox, "warning") as warn, \
+             mock.patch.object(qs, "save_settings",
+                               lambda s: saved.update(s)):
+            dialog._save()
+        self.assertEqual(saved, {})
+        warn.assert_called_once()
+        self.assertIn("Pasta do Basalt", warn.call_args.args[2])
 
     def _controller(self):
         from ui import app as app_mod
@@ -1028,6 +1202,10 @@ class TestDefinicoesBasalt(unittest.TestCase):
                  return_value=["Muse-Glimmer-1.5-30B-NVFP4.basalt"],
              ), \
              mock.patch.object(
+                 lb, "basalt_health",
+                 return_value={"loaded": True, "max_context": 16384},
+             ), \
+             mock.patch.object(
                  lb, "confirmed_basalt_model_id",
                  return_value="Muse Glimmer 1.5 30B NVFP4",
              ) as confirm:
@@ -1051,9 +1229,43 @@ class TestDefinicoesBasalt(unittest.TestCase):
             data = sw.load_settings()
         self.assertEqual(data["llm_backend"], "basalt")
         self.assertEqual(data["basalt_model"], "")
-        self.assertEqual(
-            data["basalt_install_dir"], r"F:\basalt-v0.11.0-ampere.2-windows-x64"
-        )
+        self.assertEqual(data["basalt_install_dir"], "")
+
+    def test_probe_avisa_contexto_basalt_pequeno_uma_vez(self):
+        app, app_mod = self._controller()
+        app.user_settings = {"llm_backend": "basalt", "basalt_model": "",
+                             "max_block_size": 8000}
+        lb.configure(app.user_settings)
+        app.model_name = "qwen4"
+        app._ollama_probe_again = False
+        app._ollama_probe_thread = None
+        with mock.patch("core.ollama_utils.ensure_ollama_server",
+                        return_value=True), \
+             mock.patch.object(app_mod, "get_ollama_models",
+                               return_value=["qwen4"]), \
+             mock.patch.object(
+                 lb, "basalt_health",
+                 return_value={"loaded": True, "max_context": 8192},
+             ):
+            app._ollama_probe_worker()
+            app._warn_basalt_context()
+        avisos = [m for m in app.messages if "Contexto do Basalt" in m]
+        self.assertEqual(len(avisos), 1)
+
+    def test_probe_sem_pasta_basalt_pede_nas_definicoes(self):
+        app, _app_mod = self._controller()
+        app.user_settings = {"llm_backend": "basalt", "basalt_install_dir": ""}
+        lb.configure(app.user_settings)
+        app._ollama_probe_again = False
+        app._ollama_probe_thread = None
+        erros = []
+        app.ui_show_error = lambda titulo, msg: erros.append((titulo, msg))
+        with mock.patch("core.ollama_utils.ensure_ollama_server",
+                        return_value=False):
+            app._ollama_probe_worker()
+        self.assertTrue(erros)
+        self.assertIn("Pasta do Basalt", erros[0][1])
+        self.assertIn("Definições", erros[0][1])
 
     def test_start_probe_durante_probe_marca_para_repetir(self):
         app, app_mod = self._controller()

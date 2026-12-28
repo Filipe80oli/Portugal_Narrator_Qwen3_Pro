@@ -620,6 +620,7 @@ class TestRevisaoExterna(unittest.TestCase):
         self.assertEqual(calls, 2)
         self.assertTrue(result.get("_had_retry"))
         self.assertTrue(result.get("_failed"))
+        self.assertEqual(result.get("_error"), "JSON inválido")
         self.assertEqual(len(result["segments"]), 1)
 
     def test_analyze_block_keeps_num_ctx_fixed_on_retry(self):
@@ -730,6 +731,65 @@ class TestRevisaoExterna(unittest.TestCase):
         self.assertEqual(len(result["segments"]), 2)
         ctxs = [p["options"]["num_ctx"] for p in payloads]
         self.assertEqual(len(set(ctxs)), 1, ctxs)
+
+    def test_analyze_block_marks_unreachable_without_retry(self):
+        import asyncio
+        from core import ollama_analyzer as oa
+        with mock.patch.object(
+                oa.requests, "post",
+                side_effect=oa.requests.exceptions.ConnectionError("recusada"),
+        ) as post:
+            result = asyncio.run(oa.analyze_block(
+                "http://localhost:11434/api/generate", "qwen3",
+                "Fim.", "", {}, None, max_retries=2, user_settings={}))
+        self.assertEqual(post.call_count, 1)
+        self.assertTrue(result.get("_failed"))
+        self.assertTrue(result.get("_unreachable"))
+        self.assertIn("sem ligação", result.get("_error", ""))
+
+    def test_analyze_block_connect_timeout_is_retried(self):
+        import asyncio
+        from core import ollama_analyzer as oa
+        with mock.patch.object(
+                oa.requests, "post",
+                side_effect=oa.requests.exceptions.ConnectTimeout("timeout"),
+        ) as post:
+            result = asyncio.run(oa.analyze_block(
+                "http://localhost:11434/api/generate", "qwen3",
+                "Fim.", "", {}, None, max_retries=1, user_settings={}))
+        self.assertEqual(post.call_count, 2)
+        self.assertFalse(result.get("_unreachable"))
+        self.assertEqual(result.get("_error"), "timeout do motor")
+
+    def test_analyze_block_http_503_becomes_unreachable(self):
+        import asyncio
+        from core import ollama_analyzer as oa
+        resp = mock.Mock(status_code=503)
+        resp.raise_for_status.side_effect = oa.requests.HTTPError(
+            "HTTP 503", response=resp)
+        with mock.patch.object(oa.requests, "post",
+                               return_value=resp) as post:
+            result = asyncio.run(oa.analyze_block(
+                "http://localhost:11434/api/generate", "qwen3",
+                "Fim.", "", {}, None, max_retries=0, user_settings={}))
+        self.assertEqual(post.call_count, 1)
+        self.assertTrue(result.get("_failed"))
+        self.assertTrue(result.get("_unreachable"))
+        self.assertIn("HTTP 503", result.get("_error", ""))
+
+    def test_discover_characters_raises_unreachable_on_connection_error(self):
+        import asyncio
+        from core import ollama_analyzer as oa
+        with mock.patch.object(
+                oa.requests, "post",
+                side_effect=oa.requests.exceptions.ConnectionError("recusada"),
+        ) as post:
+            with self.assertRaises(oa.LLMUnreachableError):
+                asyncio.run(oa.discover_characters(
+                    "http://localhost:11434/api/generate", "qwen3",
+                    "Maria falou com João durante toda a tarde de ontem. " * 3,
+                    max_retries=2, user_settings={}))
+        self.assertEqual(post.call_count, 1)
 
 
 class TestSplitIntoBlocksOrder(unittest.TestCase):

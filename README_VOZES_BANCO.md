@@ -283,7 +283,8 @@ quem ficou sem voz do banco.
 `ref_text` real de uma voz do banco e mede três coisas: se o áudio é válido
 (F0 e duração), a transcrição automática (`faster-whisper`, modelo `small`) e
 a semelhança do falante. O resultado fica em `tools/icl_banco_resultado.json`
-(último resultado, histórico e resumo de várias vozes).
+(último resultado, histórico e resumo de várias vozes). Fica só local e é
+ignorado pelo Git: contém excertos do livro e caminhos locais.
 
 ```bash
 python tools/verificar_icl_banco.py                 # voz escolhida pelo banco

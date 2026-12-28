@@ -234,7 +234,8 @@ class QtSettingsDialog(QDialog):
             "(github.com/dunkman/Basalt-Ampere) usa a API OpenAI "
             "(/v1/chat/completions) do servidor instalado. O motor escolhido "
             "faz a análise, a revisão de falas, a atribuição contextual e a "
-            "análise de sons."
+            "análise de sons. Indica a pasta do Basalt (a que contém "
+            "bin/basalt.exe): não há pasta por omissão."
         )
         note.setWordWrap(True)
         note.setStyleSheet("color:#9a9ab5;font-size:11px;")
@@ -633,6 +634,12 @@ class QtSettingsDialog(QDialog):
             self.settings["basalt_install_dir"] = BASALT_INSTALL_DIR
         if not self.settings.get("basalt_config"):
             self.settings["basalt_config"] = BASALT_CONFIG_FILE
+        from core import llm_backend as lb
+        if lb.basalt_install_dir_missing(self.settings):
+            QMessageBox.warning(
+                self, "Basalt sem pasta", lb.basalt_missing_install_message()
+            )
+            return
         combo = self.__dict__.get("ai_engine_combo")
         if combo is not None:
             labels = self.__dict__.get("_ai_engine_by_label") or {}
