@@ -485,6 +485,18 @@ class TestDiscursoIndireto(unittest.TestCase):
         self.assertEqual(seg["type"], "dialogue")
         self.assertEqual(seg["character_id"], "brian")
 
+    def test_discurso_indireto_com_personagem_muda_tipo_e_voz_juntos(self):
+        seg = {
+            "text": "Mitch ouviu notícias sobre um cervo branco. E disse que existe uma foto...",
+            "character_id": "mitch", "type": "dialogue",
+        }
+        fix_indirect_speech_misattributed(self._chars(), [seg])
+        self.assertEqual(seg["type"], "narration")
+        self.assertEqual(seg["character_id"], "narrator")
+        self.assertFalse(
+            seg["type"] == "dialogue" and seg["character_id"] == "narrator"
+        )
+
     def test_primeira_pessoa_nao_guarda_me_nem_nos(self):
         segments = [
             {"text": "Ela disse que me telefonou.",

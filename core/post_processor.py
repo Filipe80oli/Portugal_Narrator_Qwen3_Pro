@@ -309,10 +309,10 @@ def fix_indirect_speech_misattributed(
         if old_type == "dialogue" and not allow_first:
             if not (_has_reported_speech_subject(text)
                     or _has_extended_reported_speech_subject(text)):
-                # Sem prova forte de narração, o tipo fica dialogue. Se o
-                # segmento menciona uma personagem conhecida, mantém-se apenas
-                # a atribuição antiga à voz narrativa, para não alterar a
-                # previsão de falantes de segmentos vizinhos.
+                # Sem prova forte de narração, não mudar o falante de uma
+                # fala. Só há conversão para narração se o segmento mencionar
+                # uma personagem conhecida; nesse caso o tipo e a voz mudam
+                # juntos, para não deixar dialogue com character_id narrator.
                 mentions_character = any(
                     isinstance(cdata, dict) and cdata.get("name")
                     and re.search(
@@ -323,6 +323,9 @@ def fix_indirect_speech_misattributed(
                     if other_id != "narrator"
                 )
                 if mentions_character and cid != narrative_voice:
+                    if old_type != "narration":
+                        seg["type"] = "narration"
+                        retyped_count += 1
                     seg["character_id"] = narrative_voice
                     fixed_count += 1
                 continue
