@@ -370,12 +370,124 @@ def _max_tokens_after_context_400(resp: Any, current: int) -> Optional[int]:
     return limit
 
 
+# Estatísticas acumuladas do adaptador Basalt (por pedido e por modelo).
+_BASALT_COUNTERS = (
+    "requests", "ok", "errors", "memory_errors", "json_valid", "empty",
+    "finish_stop", "finish_length", "reasoning_tokens", "completion_tokens",
+    "prompt_tokens",
+)
+
+# Falta de memória ao carregar o modelo no Basalt (ex.: «RAM ran out
+# loading (763 MiB free); use --resident-experts or --mmap-experts»).
+_BASALT_MEMORY_ERROR_RX = re.compile(
+    r"ram ran out loading|out of memory|out-of-memory|not enough (?:ram|memory|vram)|"
+    r"insufficient (?:ram|memory|vram)|failed to allocate|allocation failed|"
+    r"cudaerror(?:outofmemory|memoryallocation)|cuda error: out of memory",
+    re.IGNORECASE,
+)
+_BASALT_LAST_MEMORY_ERROR = ""
+
+
+def _new_basalt_stats(include_models: bool = False) -> Dict[str, Any]:
+    stats: Dict[str, Any] = {key: 0 for key in _BASALT_COUNTERS}
+    stats["last_elapsed_s"] = 0.0
+    stats["last_finish_reason"] = ""
+    if include_models:
+        stats["by_model"] = {}
+    return stats
+
+
+_BASALT_STATS: Dict[str, Any] = _new_basalt_stats(include_models=True)
+
+
+def reset_basalt_stats() -> None:
+    """Zera o diagnóstico acumulado do Basalt (útil entre testes)."""
+    global _BASALT_LAST_MEMORY_ERROR
+    _BASALT_LAST_MEMORY_ERROR = ""
+    _BASALT_STATS.clear()
+    _BASALT_STATS.update(_new_basalt_stats(include_models=True))
+
+
+def _is_basalt_memory_error(text: str) -> bool:
+    return bool(text and _BASALT_MEMORY_ERROR_RX.search(text))
+
+
+def basalt_memory_error_count() -> int:
+    """Número total de respostas do Basalt por falta de memória ao carregar."""
+    return int(_BASALT_STATS.get("memory_errors") or 0)
+
+
+def basalt_memory_snapshot() -> int:
+    """Contador para comparar antes/depois de uma operação com o Basalt."""
+    return basalt_memory_error_count()
+
+
+def basalt_memory_failed_since(snapshot: int) -> bool:
+    """Verdadeiro se houve falha de memória do Basalt desde `snapshot`."""
+    return basalt_memory_error_count() > int(snapshot or 0)
+
+
+def basalt_memory_warning() -> str:
+    """Aviso claro para o registo quando o Basalt não carrega o modelo."""
+    detail = " ".join((_BASALT_LAST_MEMORY_ERROR or "").split())
+    extra = f" Detalhe do Basalt: «{detail[:240]}»." if detail else ""
+    return (
+        "⚠️ O Basalt não conseguiu carregar o modelo por falta de memória "
+        "(«RAM ran out loading»). Os pedidos que falharam não receberam "
+        "resposta do modelo; se não houver propostas, não é que não haja "
+        "correções a fazer. Liberta memória (por exemplo, desliga o Qwen3 "
+        "TTS ou outros programas) ou arranca o Basalt com --mmap-experts ou "
+        "--resident-experts e repete." + extra
+    )
+
+
+def basalt_stats() -> Dict[str, Any]:
+    """Cópia das estatísticas do Basalt, incluindo taxa de JSON válido."""
+    out = dict(_BASALT_STATS)
+    out["by_model"] = {
+        name: dict(bucket) for name, bucket in _BASALT_STATS["by_model"].items()
+    }
+    total_ok = int(out.get("ok") or 0)
+    out["json_valid_rate"] = (
+        round(int(out.get("json_valid") or 0) / total_ok, 4)
+        if total_ok else 0.0
+    )
+    return out
+
+
+def _json_content_valid(text: str) -> bool:
+    try:
+        json.loads(text)
+        return True
+    except (TypeError, ValueError):
+        return False
+
+
 def basalt_post(payload: Dict[str, Any], timeout: float = 300) -> LLMResponse:
     """Envia `payload` (formato Ollama) ao Basalt e devolve resposta estilo Ollama."""
     cfg = configuration()
     url = cfg["basalt_base_url"].rstrip("/") + "/v1/chat/completions"
     request = translate_payload(payload)
     headers = _basalt_headers()
+    model_name = str(request.get("model") or "(desconhecido)")
+    bucket = _BASALT_STATS["by_model"].setdefault(
+        model_name, _new_basalt_stats(include_models=False)
+    )
+    _BASALT_STATS["requests"] += 1
+    bucket["requests"] += 1
+    started = time.perf_counter()
+
+    def _set_last(elapsed_s: float, reason: str) -> None:
+        rounded = round(elapsed_s, 3)
+        _BASALT_STATS["last_elapsed_s"] = rounded
+        _BASALT_STATS["last_finish_reason"] = reason
+        bucket["last_elapsed_s"] = rounded
+        bucket["last_finish_reason"] = reason
+
+    def _bump(key: str) -> None:
+        _BASALT_STATS[key] += 1
+        bucket[key] += 1
+
     resp = requests.post(url, json=request, headers=headers, timeout=timeout)
     if resp.status_code == 400 and request.get("max_tokens"):
         try:
@@ -388,15 +500,31 @@ def basalt_post(payload: Dict[str, Any], timeout: float = 300) -> LLMResponse:
             # repetir com o máximo que o servidor disse caber.
             request = dict(request, max_tokens=limit)
             resp = requests.post(url, json=request, headers=headers, timeout=timeout)
+    elapsed = time.perf_counter() - started
     if resp.status_code != 200:
+        _bump("errors")
+        _set_last(elapsed, "error")
         data = _safe_json(resp)
         text = getattr(resp, "text", "") or ""
         if not isinstance(data, dict):
             data = {"error": text[:500]}
+        error_text = text
+        if isinstance(data, dict):
+            err = data.get("error")
+            if isinstance(err, dict):
+                error_text += "\n" + str(err.get("message") or "")
+            elif err:
+                error_text += "\n" + str(err)
+        if _is_basalt_memory_error(error_text):
+            global _BASALT_LAST_MEMORY_ERROR
+            _BASALT_LAST_MEMORY_ERROR = error_text.strip()[:500]
+            _bump("memory_errors")
         return LLMResponse(resp.status_code, data, text)
 
     data = _safe_json(resp)
     if not isinstance(data, dict):
+        _bump("errors")
+        _set_last(elapsed, "error")
         return LLMResponse(502, {"error": "resposta inválida do Basalt"},
                            getattr(resp, "text", "") or "")
     choices = data.get("choices") or []
@@ -405,13 +533,56 @@ def basalt_post(payload: Dict[str, Any], timeout: float = 300) -> LLMResponse:
     content = message.get("content")
     if content is None:
         content = ""
+    # Alguns backends devolvem o texto em `reasoning_content`/`reasoning` ou
+    # `text` quando `content` fica vazio (ex.: modelos com raciocínio).
+    if not str(content).strip():
+        for field_name in ("reasoning_content", "reasoning", "text"):
+            candidate = message.get(field_name, choice.get(field_name))
+            if isinstance(candidate, str) and candidate.strip():
+                content = candidate
+                break
+    content = str(content)
     finish = choice.get("finish_reason")
+    finish_reason = "length" if finish == "length" else "stop"
+    usage = data.get("usage") if isinstance(data.get("usage"), dict) else {}
+    details = (usage.get("completion_tokens_details")
+               if isinstance(usage.get("completion_tokens_details"), dict) else {})
+    reasoning_tokens = int(details.get("reasoning_tokens") or 0)
+    prompt_tokens = int(usage.get("prompt_tokens") or 0)
+    completion_tokens = int(usage.get("completion_tokens") or 0)
+    json_ok = _json_content_valid(content)
+    empty = not content.strip()
+    _bump("ok")
+    _bump("finish_stop" if finish_reason == "stop" else "finish_length")
+    _BASALT_STATS["reasoning_tokens"] += reasoning_tokens
+    bucket["reasoning_tokens"] += reasoning_tokens
+    _BASALT_STATS["prompt_tokens"] += prompt_tokens
+    bucket["prompt_tokens"] += prompt_tokens
+    _BASALT_STATS["completion_tokens"] += completion_tokens
+    bucket["completion_tokens"] += completion_tokens
+    if empty:
+        _bump("empty")
+    if json_ok:
+        _bump("json_valid")
+    _set_last(elapsed, finish_reason)
+    logger.debug(
+        "Basalt: finish=%s tokens(prompt=%d, resposta=%d, raciocínio=%d) "
+        "tempo=%.2fs json=%s vazio=%s",
+        finish_reason, prompt_tokens, completion_tokens, reasoning_tokens,
+        elapsed, json_ok, empty,
+    )
     out = {
         "model": data.get("model") or request.get("model"),
-        "response": str(content),
+        "response": content,
         "done": True,
-        "done_reason": "length" if finish == "length" else "stop",
-        "message": {"role": "assistant", "content": str(content)},
+        "done_reason": finish_reason,
+        "message": {"role": "assistant", "content": content},
+        "usage": {
+            "prompt_tokens": prompt_tokens,
+            "completion_tokens": completion_tokens,
+            "reasoning_tokens": reasoning_tokens,
+        },
+        "basalt_elapsed_s": round(elapsed, 3),
     }
     return LLMResponse(200, out, "")
 

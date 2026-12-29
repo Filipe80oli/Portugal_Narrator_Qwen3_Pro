@@ -2,6 +2,7 @@
 import re
 import json
 import logging
+from core import llm_backend
 from core.llm_backend import llm_post
 from typing import Dict, List, Optional, Sequence, Set, Tuple
 
@@ -392,6 +393,7 @@ def revise_analysis(
             continue
 
     # ---- Parte 1: correção de falas ----------------------------------------
+    memory_errors_before = llm_backend.basalt_memory_snapshot()
     name_to_id: Dict[str, str] = {}
     for cid, cdata in characters.items():
         if not isinstance(cdata, dict):
@@ -574,7 +576,12 @@ def revise_analysis(
     for idx, new_id in corrections.items():
         segments[idx]["character_id"] = new_id
 
-    log_fn(f"✅ Revisão de falas: {len(corrections)} correção(ões) proposta(s).")
+    memory_failed = llm_backend.basalt_memory_failed_since(memory_errors_before)
+    if memory_failed:
+        log_fn(f"⚠️ Revisão de falas: {len(corrections)} correção(ões) proposta(s).")
+        log_fn(llm_backend.basalt_memory_warning())
+    else:
+        log_fn(f"✅ Revisão de falas: {len(corrections)} correção(ões) proposta(s).")
 
     # ---- Parte 2: verificar texto em falta ---------------------------------
     missing_blocks: List[str] = []

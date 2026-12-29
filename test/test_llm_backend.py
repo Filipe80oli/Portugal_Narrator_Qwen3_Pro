@@ -1,6 +1,7 @@
 # test/test_llm_backend.py
 # ─── Motor de análise local: escolha Ollama / Basalt (core/llm_backend.py) ───
 import asyncio
+import json
 import os
 import tempfile
 import unittest
@@ -237,6 +238,137 @@ class TestTraducaoBasalt(unittest.TestCase):
         self.assertEqual(r.json()["done_reason"], "length")
         self.assertEqual(r.json()["message"]["content"], "abc")
         r.raise_for_status()
+
+    def test_resposta_vazia_usa_campo_de_raciocinio(self):
+        resposta = _Resp(200, {
+            "model": "muse-glimmer",
+            "choices": [{
+                "message": {"content": "", "reasoning_content": "{\"segments\": []}"},
+                "finish_reason": "stop",
+            }],
+        })
+        with mock.patch.object(lb.requests, "post", return_value=resposta):
+            r = lb.llm_post(
+                "http://localhost:11434/api/generate",
+                {"model": "muse-glimmer", "prompt": "oi"},
+            )
+        self.assertEqual(r.json()["response"], '{"segments": []}')
+
+    def test_usage_e_diagnostico_basalt(self):
+        lb.reset_basalt_stats()
+        resposta = _Resp(200, {
+            "model": "muse-glimmer",
+            "choices": [{
+                "message": {"content": "{\"ok\": true}"},
+                "finish_reason": "stop",
+            }],
+            "usage": {
+                "prompt_tokens": 120,
+                "completion_tokens": 45,
+                "completion_tokens_details": {"reasoning_tokens": 30},
+            },
+        })
+        with mock.patch.object(lb.requests, "post", return_value=resposta):
+            r = lb.llm_post(
+                "http://localhost:11434/api/generate",
+                {"model": "muse-glimmer", "prompt": "oi"},
+            )
+        dados = r.json()
+        self.assertEqual(dados["usage"]["prompt_tokens"], 120)
+        self.assertEqual(dados["usage"]["completion_tokens"], 45)
+        self.assertEqual(dados["usage"]["reasoning_tokens"], 30)
+        self.assertEqual(dados["done_reason"], "stop")
+        depois = lb.basalt_stats()
+        self.assertEqual(depois["requests"], 1)
+        self.assertEqual(depois["ok"], 1)
+        self.assertEqual(depois["errors"], 0)
+        self.assertEqual(depois["reasoning_tokens"], 30)
+        self.assertEqual(depois["json_valid"], 1)
+        self.assertEqual(depois["json_valid_rate"], 1.0)
+        self.assertEqual(depois["last_finish_reason"], "stop")
+        modelo = depois["by_model"]["muse-glimmer"]
+        self.assertEqual(modelo["reasoning_tokens"], 30)
+        self.assertEqual(modelo["requests"], 1)
+
+    def test_erro_http_conta_nas_estatisticas_basalt(self):
+        lb.reset_basalt_stats()
+        resposta = _Resp(500, {"error": {"message": "falha"}}, text="falha")
+        with mock.patch.object(lb.requests, "post", return_value=resposta):
+            r = lb.llm_post(
+                "http://localhost:11434/api/generate",
+                {"model": "muse-glimmer", "prompt": "oi"},
+            )
+        self.assertEqual(r.status_code, 500)
+        dados = lb.basalt_stats()
+        self.assertEqual(dados["requests"], 1)
+        self.assertEqual(dados["errors"], 1)
+        self.assertEqual(dados["ok"], 0)
+        self.assertEqual(dados["last_finish_reason"], "error")
+        self.assertIn("muse-glimmer", dados["by_model"])
+
+    def test_falta_de_memoria_no_basalt_fica_registada_com_aviso(self):
+        lb.reset_basalt_stats()
+        mensagem = (
+            "RAM ran out loading (763 MiB free); use --resident-experts or "
+            "--mmap-experts; the next request restarts it"
+        )
+        resposta = _Resp(
+            503,
+            {"error": {"type": "server_error", "message": mensagem}},
+            text=json.dumps({"error": {"type": "server_error", "message": mensagem}}),
+        )
+        with mock.patch.object(lb.requests, "post", return_value=resposta):
+            r = lb.llm_post(
+                "http://localhost:11434/api/generate",
+                {"model": "muse-glimmer", "prompt": "oi"},
+            )
+        self.assertEqual(r.status_code, 503)
+        self.assertEqual(lb.basalt_memory_error_count(), 1)
+        dados = lb.basalt_stats()
+        self.assertEqual(dados["errors"], 1)
+        self.assertEqual(dados["memory_errors"], 1)
+        aviso = lb.basalt_memory_warning()
+        self.assertIn("Basalt", aviso)
+        self.assertIn("falta de memória", aviso)
+        self.assertIn("Os pedidos que falharam", aviso)
+        self.assertNotIn("não há propostas", aviso)
+        self.assertIn("não é que não haja correções", aviso)
+        self.assertIn("--mmap-experts", aviso)
+        lb.reset_basalt_stats()
+        self.assertEqual(lb.basalt_memory_error_count(), 0)
+
+    def test_erro_cuda_que_nao_e_memoria_nao_conta(self):
+        lb.reset_basalt_stats()
+        resposta = _Resp(
+            500,
+            {"error": {"message": "cudaErrorNoDevice: no CUDA-capable device"}},
+            text="cudaErrorNoDevice",
+        )
+        with mock.patch.object(lb.requests, "post", return_value=resposta):
+            lb.llm_post(
+                "http://localhost:11434/api/generate",
+                {"model": "muse-glimmer", "prompt": "oi"},
+            )
+        self.assertEqual(lb.basalt_memory_error_count(), 0)
+
+    def test_erro_http_normal_nao_conta_como_falta_de_memoria(self):
+        lb.reset_basalt_stats()
+        resposta = _Resp(500, {"error": {"message": "falha"}}, text="falha")
+        with mock.patch.object(lb.requests, "post", return_value=resposta):
+            lb.llm_post(
+                "http://localhost:11434/api/generate",
+                {"model": "muse-glimmer", "prompt": "oi"},
+            )
+        self.assertEqual(lb.basalt_memory_error_count(), 0)
+        self.assertEqual(lb.basalt_stats()["memory_errors"], 0)
+
+    def test_config_sem_caminhos_pessoais(self):
+        raiz = Path(__file__).resolve().parent.parent
+        for nome in ("config/settings.py", "README_MOTORES_TTS.md"):
+            texto = (raiz / nome).read_text(encoding="utf-8")
+            self.assertNotIn("Users\\filip", texto, nome)
+            self.assertNotIn("Users/filip", texto, nome)
+            self.assertNotIn("L:\\laboratorio", texto, nome)
 
     def test_erro_http_fica_com_estado_e_texto(self):
         texto = '{"error": {"message": "modelo inválido"}}'

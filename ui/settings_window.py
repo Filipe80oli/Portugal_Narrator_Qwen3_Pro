@@ -270,11 +270,11 @@ class SettingsWindow(ctk.CTkToplevel):
                            "test_mode")   # <-- NOVO CHECKBOX
 
         # ─── Auditoria da análise com Gemini ─────────────────────
-        ctk.CTkLabel(main_frame, text="Auditoria da análise com Gemini",
+        ctk.CTkLabel(main_frame, text="Auditoria da análise (API ou motor local)",
                      font=("Roboto", 13, "bold")).pack(anchor="w", pady=(14, 2))
         self._add_checkbox(
             main_frame,
-            "Usar API Gemini para auditar e corrigir vozes (em vez do Ollama)",
+            "Usar API Gemini para auditar e corrigir vozes (em vez do motor local)",
             "usar_gemini_auditoria",
         )
         self._add_checkbox(
@@ -329,11 +329,28 @@ class SettingsWindow(ctk.CTkToplevel):
                   "se falhar, o Cloudflare Workers AI (GLM-4.7-Flash, grátis até "
                   "10.000 neurons/dia) e depois o OpenRouter (GLM-5.3:free, 50 "
                   "pedidos/dia). O checklist e a janela de cena são os mesmos em "
-                  "todos os motores. Desligado, fica o método antigo (Ollama). Só "
-                  "o texto das falas e dos segmentos vizinhos é enviado para a "
-                  "API; as chaves ficam apenas neste ficheiro local."),
+                  "todos os motores. Com o Gemini desligado, «Auditar análise» e "
+                  "«Corrigir falas» usam o motor local escolhido em «Motor de "
+                  "análise» (Ollama ou Basalt). Só o texto das falas e dos "
+                  "segmentos vizinhos é enviado para a API; as chaves ficam "
+                  "apenas neste ficheiro local."),
             font=("Roboto", 10), wraplength=430, justify="left",
         ).pack(anchor="w", padx=5, pady=(0, 6))
+        backend = str(
+            self.settings.get("llm_backend", LLM_BACKEND_DEFAULT) or ""
+        ).strip().lower()
+        if backend == "basalt":
+            ctk.CTkLabel(
+                main_frame,
+                text=("⚠️ Basalt ativo: se o modelo não tiver memória para "
+                      "carregar (por exemplo, com o Qwen3 TTS carregado), o "
+                      "Basalt devolve «RAM ran out loading» e a "
+                      "auditoria/correção falha sem correções. Liberta memória "
+                      "ou arranca o Basalt com --mmap-experts ou "
+                      "--resident-experts."),
+                font=("Roboto", 10), wraplength=430, justify="left",
+                text_color="#e0a800",
+            ).pack(anchor="w", padx=5, pady=(0, 6))
 
         # ─── Botões ─────────────────────────────────────────────
         btn_frame = ctk.CTkFrame(main_frame)

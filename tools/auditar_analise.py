@@ -257,6 +257,7 @@ def _corrigir_ollama(path: Path, args) -> int:
     # de origem, tal como a GUI faz.
     from core.analysis_reviser import revise_analysis
 
+    memory_errors_before = llm_backend.basalt_memory_snapshot()
     try:
         revised, corrections, _missing = revise_analysis(
             segments,
@@ -274,6 +275,7 @@ def _corrigir_ollama(path: Path, args) -> int:
     except Exception as exc:
         print(f"ERRO na revisão com {motor_label}: {exc}", file=sys.stderr)
         return 1
+    memory_failed = llm_backend.basalt_memory_failed_since(memory_errors_before)
 
     combined = dict(corrections)
     for idx, cid in firm.items():
@@ -293,6 +295,13 @@ def _corrigir_ollama(path: Path, args) -> int:
     total_changes = len(corrections) + len(applied_retype)
 
     if not corrections and not applied_retype:
+        if memory_failed:
+            print(
+                "ERRO: o Basalt não carregou o modelo por falta de memória; "
+                "nada foi alterado.",
+                file=sys.stderr,
+            )
+            return 1
         print("\n✅ O modelo não propôs alterações às falas no narrador.")
         return 0
 

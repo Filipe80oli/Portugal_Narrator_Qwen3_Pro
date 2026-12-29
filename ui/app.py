@@ -1860,6 +1860,8 @@ class AudiobookController:
                 "(sem falas no narrador para rever)…"
             )
         self.set_progress(0.05, "A corrigir falas no narrador…")
+        from core import llm_backend
+        memory_errors_before = llm_backend.basalt_memory_snapshot()
         try:
             revised, corrections, _missing = revise_analysis(
                 self.segments,
@@ -1882,6 +1884,7 @@ class AudiobookController:
             self._finish_correction()
             return
 
+        memory_failed = llm_backend.basalt_memory_failed_since(memory_errors_before)
         # Propostas firmes da auditoria juntam-se às do modelo.
         combined = dict(corrections)
         for idx, cid in firm.items():
@@ -1899,6 +1902,13 @@ class AudiobookController:
                 combined.pop(idx, None)
                 type_changes[idx] = new_type
         if not combined and not type_changes:
+            if memory_failed:
+                # O aviso detalhado já foi escrito no registo por
+                # `revise_analysis`; aqui só se evita o falso «não há
+                # correções».
+                self.set_progress(0.0, "Basalt sem memória para carregar o modelo.")
+                self._finish_correction()
+                return
             self.log("✅ O modelo não propôs alterações às falas no narrador.")
             self.set_progress(1.0, "Nenhuma correção necessária.")
             self._finish_correction()
@@ -2915,8 +2925,10 @@ class AudiobookController:
         # ══════════════════════════════════════════════════════════════════════
         if self.user_settings.get('auto_revise', True):
             try:
+                from core import llm_backend
                 from core.analysis_reviser import revise_analysis
                 self.log("🔄 A aplicar revisão automática de atribuição de falas e verificação de omissões...")
+                memory_errors_before = llm_backend.basalt_memory_snapshot()
                 self.segments, corrections, missing = revise_analysis(
                     self.segments,
                     self.characters,
@@ -2927,8 +2939,14 @@ class AudiobookController:
                     log_fn=self.log,
                     num_ctx=int(self.user_settings.get("ollama_num_ctx", 0) or 8192),
                 )
+                memory_failed = llm_backend.basalt_memory_failed_since(
+                    memory_errors_before
+                )
                 if corrections:
                     self.log(f"   ✅ Aplicadas {len(corrections)} correções de falas.")
+                elif memory_failed:
+                    # O aviso detalhado já foi escrito por `revise_analysis`.
+                    pass
                 else:
                     self.log("   ✅ Nenhuma correção de falas necessária.")
                 if missing:

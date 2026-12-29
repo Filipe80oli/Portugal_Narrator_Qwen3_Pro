@@ -136,12 +136,12 @@ class QtSettingsDialog(QDialog):
         self._add_checkbox(form, "Revisão automática de falas (modelo local)", "auto_revise")
         self._add_checkbox(form, "Modo de teste (apenas 3 capítulos ou 30k caracteres)", "test_mode")
 
-        gemini_header = QLabel("Auditoria da análise com Gemini")
+        gemini_header = QLabel("Auditoria da análise (API ou motor local)")
         gemini_header.setStyleSheet("font-size:13px;font-weight:600;margin-top:10px;")
         form.addWidget(gemini_header)
         self._add_checkbox(
             form,
-            "Usar API Gemini para auditar e corrigir vozes (em vez do Ollama)",
+            "Usar API Gemini para auditar e corrigir vozes (em vez do motor local)",
             "usar_gemini_auditoria",
         )
         self._add_checkbox(
@@ -190,13 +190,29 @@ class QtSettingsDialog(QDialog):
             "o motor escolhido (Automático = Gemini e, se falhar, Cloudflare "
             "Workers AI GLM-4.7-Flash e depois OpenRouter GLM-5.3:free) para "
             "propor vozes mal atribuídas, com a cena à volta e o mesmo "
-            "checklist. Desligado, fica o método antigo (Ollama). Só o texto "
-            "das falas e dos segmentos vizinhos é enviado para a API; as "
-            "chaves ficam apenas em config/user_settings.json."
+            "checklist. Com o Gemini desligado, «Auditar análise» e «Corrigir "
+            "falas» usam o motor local escolhido em «Motor de análise» "
+            "(Ollama ou Basalt). Só o texto das falas e dos segmentos vizinhos "
+            "é enviado para a API; as chaves ficam apenas em "
+            "config/user_settings.json."
         )
         gemini_note.setWordWrap(True)
         gemini_note.setStyleSheet("color:#9a9ab5;font-size:11px;")
         form.addWidget(gemini_note)
+        from core import llm_backend as lb
+        if lb.normalize_backend(
+            self.settings.get("llm_backend", LLM_BACKEND_DEFAULT)
+        ) == lb.BASALT:
+            basalt_warning = QLabel(
+                "⚠️ Basalt ativo: se o modelo não tiver memória para carregar "
+                "(por exemplo, com o Qwen3 TTS carregado), o Basalt devolve "
+                "«RAM ran out loading» e a auditoria/correção falha sem "
+                "correções. Liberta memória ou arranca o Basalt com "
+                "--mmap-experts ou --resident-experts."
+            )
+            basalt_warning.setWordWrap(True)
+            basalt_warning.setStyleSheet("color:#e0a800;font-size:11px;")
+            form.addWidget(basalt_warning)
 
         form.addStretch(1)
 

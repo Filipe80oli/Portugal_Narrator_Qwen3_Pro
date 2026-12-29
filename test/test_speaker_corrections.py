@@ -604,6 +604,36 @@ class TestCorrectionController(unittest.TestCase):
         self.assertEqual(self.path.read_text(encoding="utf-8"), before)
         self.assertIn("não propôs alterações", "\n".join(self.host.logs))
 
+    def test_basalt_sem_memoria_avisa_no_registo_e_nao_diz_que_nao_ha_correcoes(self):
+        from core import llm_backend as lb
+
+        lb.configure({"llm_backend": "basalt", "basalt_model": "Muse Glimmer"})
+        lb.reset_basalt_stats()
+        self.addCleanup(lb.reset_configuration)
+        self.addCleanup(lb.reset_basalt_stats)
+        mensagem = (
+            "RAM ran out loading (763 MiB free); use --resident-experts or "
+            "--mmap-experts; the next request restarts it"
+        )
+        resposta = mock.Mock()
+        resposta.status_code = 503
+        resposta.text = json.dumps(
+            {"error": {"type": "server_error", "message": mensagem}}
+        )
+        resposta.json.return_value = json.loads(resposta.text)
+        before = self.path.read_text(encoding="utf-8")
+        with mock.patch.object(lb.requests, "post", return_value=resposta):
+            self.host._run_speaker_corrections(str(self.path))
+
+        self.assertEqual(self.path.read_text(encoding="utf-8"), before)
+        logs = "\n".join(self.host.logs)
+        self.assertIn("Basalt não conseguiu carregar o modelo por falta de memória", logs)
+        self.assertIn("não é que não haja correções", logs)
+        self.assertNotIn("O modelo não propôs alterações", logs)
+        self.assertNotIn("Nenhuma correção necessária", logs)
+        self.assertEqual(self.host.progress[-1][0], 0.0)
+        self.assertIn("Basalt sem memória", self.host.progress[-1][1])
+
     def test_public_action_disables_buttons_and_runs_in_background(self):
         self.host.answer = True
         with mock.patch(
@@ -880,6 +910,45 @@ class TestCliCorrection(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertEqual(self.path.read_text(encoding="utf-8"), before)
         self.assertFalse(self.path.with_suffix(".json.bak").exists())
+
+    def test_basalt_sem_memoria_falha_com_aviso_no_cli(self):
+        import contextlib
+        import io
+        from core import llm_backend as lb
+
+        lb.configure({"llm_backend": "basalt", "basalt_model": "Muse Glimmer"})
+        lb.reset_basalt_stats()
+        self.addCleanup(lb.reset_configuration)
+        self.addCleanup(lb.reset_basalt_stats)
+        mensagem = (
+            "RAM ran out loading (763 MiB free); use --resident-experts or "
+            "--mmap-experts; the next request restarts it"
+        )
+        resposta = mock.Mock()
+        resposta.status_code = 503
+        resposta.text = json.dumps(
+            {"error": {"type": "server_error", "message": mensagem}}
+        )
+        resposta.json.return_value = json.loads(resposta.text)
+        before = self.path.read_text(encoding="utf-8")
+        out = io.StringIO()
+        err = io.StringIO()
+        with mock.patch.object(
+            lb, "load_user_settings",
+            lambda: {"llm_backend": "basalt", "basalt_model": "Muse Glimmer"},
+        ), mock.patch.object(lb.requests, "post", return_value=resposta), \
+             contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = audit_cli_main([
+                str(self.path), "--sem-texto", "--corrigir", "--sem-confirmar",
+            ])
+
+        self.assertEqual(code, 1)
+        self.assertEqual(self.path.read_text(encoding="utf-8"), before)
+        self.assertFalse(self.path.with_suffix(".json.bak").exists())
+        saida = out.getvalue() + err.getvalue()
+        self.assertIn("Basalt não conseguiu carregar o modelo por falta de memória", saida)
+        self.assertIn("não é que não haja correções", saida)
+        self.assertNotIn("O modelo não propôs alterações", saida)
 
     def test_model_override_and_limit_are_forwarded(self):
         self._run(
