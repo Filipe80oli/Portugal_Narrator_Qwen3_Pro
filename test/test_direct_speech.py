@@ -7,6 +7,7 @@
 import unittest
 
 from core.direct_speech import (
+    _CharacterIndex, _resolve_tag_subject,
     is_isolated_speech_tag, parse_paragraph, parse_tag, parse_text,
 )
 from core.post_processor import fix_indirect_speech_misattributed
@@ -302,6 +303,111 @@ class TestReportedSpeechInsideDialogue(unittest.TestCase):
         )
         self.assertEqual([u.kind for u in units], ["tag", "speech"])
         self.assertEqual(units[0].tag.subject, "ele")
+
+
+class TestCorteDeCenaNaoInverteTag(unittest.TestCase):
+    def test_palavras_2314_dis_se_ele_resolve_garrett_apos_corte(self):
+        # Regressão de palavras-2314: o segmento 2314 é «— Não — disse ele.»
+        # (parágrafo 1797). O corte em «De volta ao escritório» limpa `recent`,
+        # mas a tag explícita «disse ele» tem de continuar a resolver Garrett,
+        # e não o único nome local (Theresa).
+        characters = {
+            "narrator": dict(NARRATOR),
+            "theresa_osborne": {
+                "name": "Theresa Osborne", "type": "personagem",
+                "description": "Voz feminina",
+            },
+            "garrett": {
+                "name": "Garrett", "type": "personagem",
+                "description": "Voz masculina",
+            },
+            "david": {
+                "name": "David", "type": "personagem",
+                "description": "Voz masculina",
+            },
+            "kevin": {
+                "name": "Kevin", "type": "personagem",
+                "description": "Voz masculina",
+            },
+        }
+        text = (
+            "— Vamos — disse David.\n\n"
+            "— Sim — disse Kevin.\n\n"
+            "De volta ao escritório, Theresa atendeu ao telefone.\n\n"
+            "— Sim — disse Garrett.\n\n"
+            "Theresa esperou em silêncio.\n\n"
+            "Theresa olhou pela janela.\n\n"
+            "Theresa respirou fundo.\n\n"
+            "Theresa encarou o telefone.\n\n"
+            "— Não — disse ele. — De todo. Não me arrependo de nada."
+        )
+        units = parse_text(text, characters)[8]
+        speech = [u for u in units if u.kind == "speech"]
+        self.assertEqual(speech[0].text.strip(), "Não")
+        self.assertEqual(speech[0].speaker, "garrett")
+
+
+class TestTagPronomeVariosRecentes(unittest.TestCase):
+    def _characters(self):
+        return {
+            "narrator": dict(NARRATOR),
+            "rui": {"name": "Rui", "type": "personagem", "gender": "masculino"},
+            "bruno": {"name": "Bruno", "type": "personagem", "gender": "masculino"},
+            "ana": {"name": "Ana", "type": "personagem", "gender": "feminino"},
+            "garrett": {"name": "Garrett", "type": "personagem", "gender": "masculino"},
+            "kevin": {"name": "Kevin", "type": "personagem", "gender": "masculino"},
+            "theresa": {"name": "Theresa", "type": "personagem", "gender": "feminino"},
+        }
+
+    def test_dis_ele_escolhe_o_mais_recente_do_genero(self):
+        # Recentes: Rui, Bruno, Ana. «disse ele» é masculino; o mais recente
+        # desse género (Bruno) ganha, mesmo Ana tendo falado por último.
+        chars = self._characters()
+        tag = parse_tag("disse ele.")
+        index = _CharacterIndex(chars)
+        cid = _resolve_tag_subject(
+            tag, index, chars, set(), ["rui", "bruno", "ana"],
+        )
+        self.assertEqual(cid, "bruno")
+
+    def test_tag_que_nomeia_o_interlocutor_nao_escolhe_esse_nome(self):
+        # «disse ele a Garrett»: Garrett é o destinatário, não o falante.
+        chars = self._characters()
+        tag = parse_tag("disse ele a Garrett.")
+        index = _CharacterIndex(chars)
+        cid = _resolve_tag_subject(
+            tag, index, chars,
+            {"theresa", "kevin", "garrett"},
+            ["theresa", "kevin", "garrett"],
+        )
+        self.assertEqual(cid, "kevin")
+
+    def test_muitos_recentes_do_mesmo_genero_nao_adivinha(self):
+        # Três ou mais recentes do mesmo género e sem nome na tag: a pista é
+        # fraca e o tag fica sem falante, em vez de escolher o último.
+        chars = self._characters()
+        chars["glen"] = {"name": "Glen", "type": "personagem", "gender": "masculino"}
+        tag = parse_tag("disse ele.")
+        index = _CharacterIndex(chars)
+        cid = _resolve_tag_subject(
+            tag, index, chars, set(),
+            ["rui", "bruno", "glen", "ana"],
+        )
+        self.assertIsNone(cid)
+
+    def test_ordem_de_recent_segue_quem_falou_por_ultimo(self):
+        # Rui, Bruno e Rui outra vez: Rui fica no fim e é quem «disse ele»
+        # escolhe entre os dois homens recentes.
+        chars = self._characters()
+        text = (
+            "— Venha — disse Rui.\n\n"
+            "— Agora — disse Bruno.\n\n"
+            "— Outra vez — disse Rui.\n\n"
+            "— Fica — disse ele."
+        )
+        units = parse_text(text, chars)[3]
+        speech = [u for u in units if u.kind == "speech"]
+        self.assertEqual(speech[0].speaker, "rui")
 
 
 class TestReconcilePreservaAtribuicao(unittest.TestCase):

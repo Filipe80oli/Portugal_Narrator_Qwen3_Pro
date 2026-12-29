@@ -805,19 +805,26 @@ def _resolve_tag_subject(
         if cid and cid != "narrator" and _gender_of(cid, characters) == "f":
             return cid
     if tag.gender:
-        pool = [
-            cid for cid in local_ids
-            if cid != "narrator" and _gender_of(cid, characters)
-            and _gender_of(cid, characters) == tag.gender
-        ]
-        if not pool:
-            pool = [
-                cid for cid in recent
-                if cid != "narrator" and _gender_of(cid, characters)
-                and _gender_of(cid, characters) == tag.gender
-            ]
+        # Nomes mencionados na própria tag («disse ele a Garrett») são o
+        # interlocutor, não o falante.
+        spoken_to = {
+            index.resolve(match.group(1))
+            for match in re.finditer(rf"\b({_NAME})\b", tag.raw or "")
+        }
+
+        def _fits(cid: str) -> bool:
+            return (cid != "narrator" and cid not in spoken_to
+                    and _gender_of(cid, characters) == tag.gender)
+
+        pool = [cid for cid in local_ids if _fits(cid)]
         if len(pool) == 1:
             return pool[0]
+        # Vários candidatos do mesmo género: `recent` guarda a ordem real
+        # (o último falante fica no fim). Com um ou dois candidatos, o mais
+        # recente ganha; com mais, a pista é fraca e não se adivinha.
+        pool = [cid for cid in recent if _fits(cid)]
+        if 0 < len(pool) <= 2:
+            return pool[-1]
         # Numa cena com um único participante, «disse ele/ela» não é
         # ambíguo mesmo que a ficha de voz não declare o género: só há uma
         # pessoa presente a quem o pronome possa referir-se.
@@ -825,6 +832,14 @@ def _resolve_tag_subject(
         if len(local) == 1:
             return local[0]
     return None
+
+
+def _remember_recent(recent: List[str], cid: str) -> None:
+    """Move `cid` para o fim de `recent` e guarda os seis últimos falantes."""
+    if cid in recent:
+        recent.remove(cid)
+    recent.append(cid)
+    del recent[:-6]
 
 
 # ─── Atribuição de falantes ────────────────────────────────────────────────
@@ -974,8 +989,7 @@ def assign_speakers(
             )
             if cid:
                 unit.speaker = cid
-                if cid not in recent:
-                    recent.append(cid)
+                _remember_recent(recent, cid)
                 if cid not in scene_speakers:
                     scene_speakers.append(cid)
 
@@ -1106,10 +1120,7 @@ def assign_speakers(
                 unit.speaker = cid
                 unit.confidence = max(unit.confidence, 0.75)
                 unit.role = proof
-                if cid not in recent:
-                    recent.append(cid)
-                if len(recent) > 6:
-                    del recent[:-6]
+                _remember_recent(recent, cid)
                 if cid not in scene_speakers:
                     scene_speakers.append(cid)
                 if cid not in current_paragraph_speakers:
