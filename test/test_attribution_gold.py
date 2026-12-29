@@ -169,6 +169,35 @@ class TestGoldFile(unittest.TestCase):
         self.assertEqual(c["expected_id"], "narrator")
         self.assertTrue(c["scoreable"])
 
+    def test_palavras_2314_expected_garrett(self):
+        case = _case_by_id(self.gold, "palavras-2314")
+        self.assertEqual(case["segment_index"], 2314)
+        self.assertEqual(case["paragraph"], 1797)
+        self.assertEqual(case["text"], "Não")
+        self.assertEqual(case["expected_id"], "garrett")
+        self.assertEqual(case["accepted_ids"], ["garrett"])
+        self.assertTrue(case["scoreable"])
+
+    def test_palavras_2314_is_fixed_in_build_script(self):
+        spec = importlib.util.spec_from_file_location(
+            "build_gold",
+            PROJECT_ROOT / "evaluation" / "attribution_gold" / "build_gold.py",
+        )
+        module = importlib.util.module_from_spec(spec)
+        sys.modules[spec.name] = module
+        try:
+            spec.loader.exec_module(module)
+        finally:
+            sys.modules.pop(spec.name, None)
+        fixes = [
+            c for c in module.SEGMENT_CORRECTIONS
+            if c.book == "palavras" and c.segment_index == 2314
+        ]
+        self.assertEqual(len(fixes), 1)
+        self.assertEqual(fixes[0].paragraph, 1797)
+        self.assertEqual(fixes[0].expected, "Garrett")
+        self.assertEqual(fixes[0].prefix, "Não")
+
     def test_excluded_cast_gaps_are_not_scored(self):
         for book, paragraph, prefix in (
             ("contando", 743, "Mateus capítulo 19"),
