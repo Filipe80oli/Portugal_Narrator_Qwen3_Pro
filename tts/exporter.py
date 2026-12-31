@@ -58,6 +58,73 @@ def _as_db(value, fallback: float) -> float:
     return value if math.isfinite(value) else fallback
 
 
+_FFMPEG_FILTER_FILE_OPTION: str | None = None
+
+
+def _filter_file_option_from_banner(banner: str) -> str:
+    """Opção do ffmpeg para ler um filtergraph de um ficheiro.
+
+    O FFmpeg 7.0 trocou `-filter_complex_script` por `-/filter_complex` e o
+    FFmpeg 9 removeu a opção antiga ("Unrecognized option"). Versões antigas
+    ainda não conhecem a opção nova.
+    """
+    match = re.search(r"ffmpeg version\s+([^\s]+)", banner or "", re.IGNORECASE)
+    token = match.group(1) if match else ""
+    # Builds com data (ex.: 2023-06-19-git-...): antes de 2024 eram 6.x.
+    dated = re.match(r"(\d{4})-\d{2}-\d{2}", token)
+    if dated and int(dated.group(1)) < 2024:
+        return "-filter_complex_script"
+    # Lançamentos normais e snapshots com prefixo n/N (ex.: n6.1.1).
+    release = re.match(r"[nN]?(\d+)(?:\.\d+)?", token)
+    if release:
+        return "-filter_complex_script" if int(release.group(1)) < 7 else "-/filter_complex"
+    return "-/filter_complex"
+
+
+def _filter_file_option() -> str:
+    """Descobre uma vez qual é a opção de ficheiro de filtros do ffmpeg."""
+    global _FFMPEG_FILTER_FILE_OPTION
+    if _FFMPEG_FILTER_FILE_OPTION:
+        return _FFMPEG_FILTER_FILE_OPTION
+    banner = ""
+    try:
+        result = subprocess.run(
+            ["ffmpeg", "-version"], capture_output=True, text=True,
+            timeout=15, **no_window_kwargs(),
+        )
+        banner = (result.stdout or "") + "\n" + (result.stderr or "")
+    except Exception:
+        pass
+    _FFMPEG_FILTER_FILE_OPTION = _filter_file_option_from_banner(banner)
+    return _FFMPEG_FILTER_FILE_OPTION
+
+
+def _filter_file_args(script: Path) -> list[str]:
+    return [_filter_file_option(), str(script)]
+
+
+def _run_filter_file_command(make_cmd, script: Path):
+    """Corre o ffmpeg com o graph em ficheiro; se a opção for recusada,
+    tenta uma vez a outra grafia (versão do ffmpeg mal detetada)."""
+    global _FFMPEG_FILTER_FILE_OPTION
+    option = _filter_file_option()
+    result = subprocess.run(make_cmd(option, script), capture_output=True,
+                            **no_window_kwargs())
+    err = (getattr(result, "stderr", b"") or b"")
+    if isinstance(err, bytes):
+        err_text = err.decode("utf-8", errors="replace")
+    else:
+        err_text = str(err)
+    if result.returncode != 0 and "Unrecognized option" in err_text:
+        other = ("-filter_complex_script" if option == "-/filter_complex"
+                 else "-/filter_complex")
+        if other.lstrip("-/") in err_text:
+            _FFMPEG_FILTER_FILE_OPTION = other
+            result = subprocess.run(make_cmd(other, script), capture_output=True,
+                                    **no_window_kwargs())
+    return result
+
+
 def _source_duration(path: str) -> float:
     """Duração do ficheiro de áudio (0.0 se não for medível)."""
     try:
@@ -433,13 +500,16 @@ def _render_bed(kind: str, items: list[dict], duration: float,
     script = Path(out_path).with_suffix(".filter.txt")
     try:
         script.write_text(";".join(parts), encoding="utf-8")
-        cmd.extend([
-            '-filter_complex_script', str(script),
-            '-map', f'[{label}]',
-            '-c:a', 'pcm_s16le', '-ar', '24000', '-ac', '1',
-            str(out_path),
-        ])
-        result = subprocess.run(cmd, capture_output=True, **no_window_kwargs())
+
+        def make_cmd(option, script_path):
+            return cmd + [
+                option, str(script_path),
+                '-map', f'[{label}]',
+                '-c:a', 'pcm_s16le', '-ar', '24000', '-ac', '1',
+                str(out_path),
+            ]
+
+        result = _run_filter_file_command(make_cmd, script)
         if result.returncode != 0:
             err = result.stderr.decode(errors='replace')
             log(f"❌ ffmpeg ({kind}, janela em {window_start:.0f}s): "
@@ -669,18 +739,17 @@ def _create_m4b_with_timeline(files: list, timeline: dict, list_file: Path,
         )
         filter_file = root / "master.txt"
         filter_file.write_text(";".join(parts), encoding="utf-8")
-        cmd.extend(['-filter_complex_script', str(filter_file),
-                    '-map', f'[{out_label}]'])
+        tail = ['-map', f'[{out_label}]']
         if chapter_index is not None:
-            cmd.extend(['-map_metadata', str(chapter_index)])
+            tail.extend(['-map_metadata', str(chapter_index)])
         if cover_index is not None:
-            cmd.extend([
+            tail.extend([
                 '-map', f'{cover_index}:v',
                 '-c:v', 'mjpeg',
                 '-vf', 'scale=trunc(iw/2)*2:trunc(ih/2)*2',
                 '-disposition:v:0', 'attached_pic',
             ])
-        cmd.extend([
+        tail.extend([
             '-c:a', 'aac', '-b:a', '96k', '-ar', '24000',
             '-metadata', f'title={title}',
             '-metadata', f'artist={author}',
@@ -688,7 +757,10 @@ def _create_m4b_with_timeline(files: list, timeline: dict, list_file: Path,
             output,
         ])
 
-        result = subprocess.run(cmd, capture_output=True, **no_window_kwargs())
+        def make_cmd(option, script_path):
+            return cmd + [option, str(script_path)] + tail
+
+        result = _run_filter_file_command(make_cmd, filter_file)
         if result.returncode != 0:
             err = result.stderr.decode(errors='replace')
             log(f"❌ ffmpeg (mixagem): {err[-400:]}")

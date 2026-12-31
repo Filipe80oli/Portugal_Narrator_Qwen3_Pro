@@ -1110,6 +1110,124 @@ class TestExporterWithTimeline(unittest.TestCase):
                 "a capa não ficou como imagem anexada",
             )
 
+    def test_filter_file_option_follows_ffmpeg_version(self):
+        from tts import exporter
+
+        self.assertEqual(
+            exporter._filter_file_option_from_banner(
+                "ffmpeg version 6.1.1-3ubuntu5 Copyright (c) 2000-2023"
+            ),
+            "-filter_complex_script",
+        )
+        for old_banner in (
+            "ffmpeg version n6.1.1 Copyright",
+            "ffmpeg version 2023-06-19-git-abc Copyright",
+        ):
+            self.assertEqual(
+                exporter._filter_file_option_from_banner(old_banner),
+                "-filter_complex_script",
+            )
+        for banner in (
+            "ffmpeg version 7.1.1-full_build",
+            "ffmpeg version 9.0 Copyright",
+            "ffmpeg version n8.0-dev",
+            "ffmpeg version N-112345-gabc Copyright",
+            "",
+        ):
+            self.assertEqual(
+                exporter._filter_file_option_from_banner(banner),
+                "-/filter_complex",
+            )
+
+    def test_render_bed_uses_new_option_when_old_option_is_removed(self):
+        # O FFmpeg 9 removeu `-filter_complex_script`; o render tem de usar
+        # `-/filter_complex` e não cair para o aviso de falha da mixagem.
+        from tts import exporter
+
+        real_run = subprocess.run
+
+        def fake_run(args, **kwargs):
+            if list(args[:2]) == ["ffmpeg", "-version"]:
+                return mock.Mock(
+                    stdout="ffmpeg version 9.0 Copyright (c) 2000-2026",
+                    stderr="",
+                )
+            if "-filter_complex_script" in args:
+                return mock.Mock(
+                    returncode=1,
+                    stderr=b"Unrecognized option 'filter_complex_script'",
+                    stdout=b"",
+                )
+            return real_run(args, **kwargs)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            sfx = root / "sfx.wav"
+            sf.write(str(sfx), np.zeros(24000, dtype=np.float32), 24000)
+            items = [{
+                "kind": "sfx", "path": str(sfx), "start": 0.0,
+                "duration": 0.5, "fade_in": 0.0, "fade_out": 0.0,
+                "volume_db": -6.0,
+            }]
+            with mock.patch.object(exporter, "_FFMPEG_FILTER_FILE_OPTION", None), \
+                    mock.patch.object(exporter.subprocess, "run",
+                                      side_effect=fake_run):
+                out = root / "cama.wav"
+                ok = exporter._render_bed(
+                    "sfx", items, 0.5, 0.0, out, lambda _m: None
+                )
+                # Verificar a cache dentro do patch (o patch repõe o valor
+                # original ao sair).
+                self.assertEqual(exporter._FFMPEG_FILTER_FILE_OPTION,
+                                 "-/filter_complex")
+                self.assertEqual(exporter._filter_file_args(Path("f.txt")),
+                                 ["-/filter_complex", "f.txt"])
+
+            self.assertTrue(ok)
+            self.assertTrue(out.exists())
+
+    def test_render_bed_retries_with_other_option_if_first_is_refused(self):
+        # Se a deteção falhar (build invulgar), a recusa de uma grafia leva a
+        # uma segunda tentativa com a outra, sem cair para só voz.
+        from tts import exporter
+
+        real_run = subprocess.run
+        seen = []
+
+        def fake_run(args, **kwargs):
+            seen.append(list(args))
+            if "-filter_complex_script" in args:
+                return mock.Mock(
+                    returncode=1,
+                    stderr=b"Unrecognized option 'filter_complex_script'",
+                    stdout=b"",
+                )
+            return real_run(args, **kwargs)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            sfx = root / "sfx.wav"
+            sf.write(str(sfx), np.zeros(24000, dtype=np.float32), 24000)
+            items = [{
+                "kind": "sfx", "path": str(sfx), "start": 0.0,
+                "duration": 0.5, "fade_in": 0.0, "fade_out": 0.0,
+                "volume_db": -6.0,
+            }]
+            with mock.patch.object(
+                exporter, "_FFMPEG_FILTER_FILE_OPTION", "-filter_complex_script"
+            ), mock.patch.object(exporter.subprocess, "run", side_effect=fake_run):
+                out = root / "cama.wav"
+                ok = exporter._render_bed(
+                    "sfx", items, 0.5, 0.0, out, lambda _m: None
+                )
+                self.assertEqual(exporter._FFMPEG_FILTER_FILE_OPTION,
+                                 "-/filter_complex")
+
+            self.assertTrue(ok)
+            self.assertTrue(out.exists())
+            self.assertTrue(any("-filter_complex_script" in c for c in seen))
+            self.assertTrue(any("-/filter_complex" in c for c in seen))
+
     def test_mix_crash_still_exports_the_voice(self):
         # O WinError 206 rebentava com toda a exportação: o livro ficava sem
         # M4B. Uma falha da mixagem tem de cair para o ficheiro só-voz.
